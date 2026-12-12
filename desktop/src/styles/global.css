@@ -4363,6 +4363,15 @@ select.select-sm {
   color: #6ee7b7;
 }
 
+.relay-sync-all-btn {
+  width: 92px;
+  height: 26px;
+  justify-content: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .relay-footer-sync-btn {
   width: 152px;
   justify-content: center;
@@ -4415,6 +4424,7 @@ select.select-sm {
   border-radius: 99px;
   font-size: 11px;
   font-weight: 500;
+  font-family: inherit;
   font-variant-numeric: tabular-nums;
   display: inline-flex;
   align-items: center;
@@ -4423,6 +4433,20 @@ select.select-sm {
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: rgba(15, 23, 42, 0.55);
   color: var(--text-secondary);
+  transition: background 0.14s ease, border-color 0.14s ease, filter 0.14s ease;
+}
+
+.relay-host-chip.is-clickable {
+  cursor: pointer;
+}
+
+.relay-host-chip.is-clickable:hover:not(:disabled) {
+  filter: brightness(1.16);
+}
+
+.relay-host-chip:disabled {
+  cursor: default;
+  opacity: 0.72;
 }
 
 .relay-host-chip.is-full {

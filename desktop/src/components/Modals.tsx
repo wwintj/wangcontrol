@@ -338,6 +338,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [copiedNewAgentCmd, setCopiedNewAgentCmd] = useState(false);
   const [copiedAccess, setCopiedAccess] = useState(false);
   const [syncingRelays, setSyncingRelays] = useState(false);
+  const [syncingHostId, setSyncingHostId] = useState<string | null>(null);
   const [syncProgress, setSyncProgress] = useState<{ done: number; total: number } | null>(null);
   const [syncJustSucceeded, setSyncJustSucceeded] = useState(false);
   const [relaySyncFeedback, setRelaySyncFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(
@@ -394,11 +395,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     hostRelayStatuses.filter((h) => h.connected || (h.online && h.hasKey)).length
   );
 
-  const getHostExpectedRelayKeys = (h: HostRelayStatusSummary): Set<string> => {
-    const expectedEntries = getRelaysForDevice(formRelays, h.id);
+  // Known-offline enabled relays in the live pool should NOT mark all synced hosts perpetually amber ("2→3").
+  const offlineEnabledRelayKeys = new Set<string>();
+  let offlineEnabledRelayCount = 0;
+  for (const r of formRelays) {
+    if (!r.enabled || !r.url.trim()) continue;
+    const st = relayStatusById[r.id];
+    if (st && !st.connected) {
+      offlineEnabledRelayCount += 1;
+      offlineEnabledRelayKeys.add(normalizeRelayKey(r.url));
+    }
+  }
+
+  const changedSecretRelayKeys = new Set<string>();
+  const initialRelayByKey = new Map<string, RelayEntry>();
+  for (const r of initialRelays) {
+    const k = r.url.trim() ? normalizeRelayKey(r.url) : '';
+    if (k) initialRelayByKey.set(k, r);
+  }
+  for (const r of formRelays) {
+    if (!r.enabled || !r.url.trim()) continue;
+    const k = normalizeRelayKey(r.url);
+    const prev = initialRelayByKey.get(k);
+    if (prev && prev.secret !== r.secret) {
+      changedSecretRelayKeys.add(k);
+    }
+  }
+
+  const getHostExpectedRelayKeysForList = (list: RelayEntry[], h: HostRelayStatusSummary): Set<string> => {
+    const expectedEntries = getRelaysForDevice(list, h.id);
     const expectedKeys = new Set(expectedEntries.map((r) => normalizeRelayKey(r.url)).filter(Boolean));
     if (h.isRelayHost) {
-      const selfEntry = findSelfRelayEntry(formRelays, {
+      const selfEntry = findSelfRelayEntry(list, {
         id: h.id,
         name: h.name,
         public_ip: h.publicIp,
@@ -412,7 +440,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         : '';
       if (selfKey && selfEntry?.enabled) {
         const { keepLoopback } = computeKeepLoopbackForHost(
-          formRelays,
+          list,
           {
             id: h.id,
             name: h.name,
@@ -429,16 +457,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return expectedKeys;
   };
 
-  const hasPendingSyncHosts =
-    enabledRelayCount > 0 &&
-    hostRelayStatuses.some((h) => {
-      if (!h.connected && !(h.online && h.hasKey)) return false;
-      const expectedKeys = getHostExpectedRelayKeys(h);
-      const mountedSet = new Set((h.mountedUrls || []).filter(Boolean));
-      const hasMissing = Array.from(expectedKeys).some((k) => !mountedSet.has(k));
-      const hasExtra = Array.from(mountedSet).some((k) => !expectedKeys.has(k));
-      return hasMissing || hasExtra;
-    });
+  // Online-reachable expected keys for live alignment comparison (excludes known-offline relays).
+  const getHostOnlineExpectedKeys = (h: HostRelayStatusSummary): Set<string> => {
+    const full = getHostExpectedRelayKeysForList(formRelays, h);
+    if (offlineEnabledRelayKeys.size === 0) return full;
+    const out = new Set<string>();
+    for (const k of full) {
+      if (!offlineEnabledRelayKeys.has(k)) out.add(k);
+    }
+    return out;
+  };
+
+  const setsEqual = (a: Set<string>, b: Set<string>): boolean => {
+    if (a.size !== b.size) return false;
+    for (const x of a) {
+      if (!b.has(x)) return false;
+    }
+    return true;
+  };
+
+  const isHostSyncable = (h: HostRelayStatusSummary): boolean => Boolean(h.connected || (h.online && h.hasKey));
+
+  // Exact subset of online syncable hosts whose mounted relays diverge from online policy
+  // OR whose full policy (incl. offline/new relays or edited secrets) changed vs saved settings.
+  const pendingSyncHostIds: string[] = [];
+  const pendingSyncHostIdSet = new Set<string>();
+  for (const h of hostRelayStatuses) {
+    if (!isHostSyncable(h)) continue;
+    const onlineExpected = getHostOnlineExpectedKeys(h);
+    const mountedSet = new Set((h.mountedUrls || []).filter(Boolean));
+    const hasOnlineMismatch =
+      Array.from(onlineExpected).some((k) => !mountedSet.has(k)) ||
+      Array.from(mountedSet).some((k) => !onlineExpected.has(k));
+    const fullForm = getHostExpectedRelayKeysForList(formRelays, h);
+    const fullInit = getHostExpectedRelayKeysForList(initialRelays, h);
+    const hasConfigDiff = !setsEqual(fullForm, fullInit);
+    const hasSecretChange = Array.from(fullForm).some((k) => changedSecretRelayKeys.has(k));
+    if (hasOnlineMismatch || hasConfigDiff || hasSecretChange) {
+      pendingSyncHostIds.push(h.id);
+      pendingSyncHostIdSet.add(h.id);
+    }
+  }
+  const pendingSyncCount = pendingSyncHostIds.length;
+  const hasPendingSyncHosts = enabledRelayCount > 0 && pendingSyncCount > 0;
 
   const relaysDirty = serializeRelaysForDiff(formRelays) !== serializeRelaysForDiff(initialRelays);
 
@@ -453,7 +514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     activeTab === 'relay' &&
     Boolean(onSyncRelaysToHosts) &&
     totalSyncableHosts > 0 &&
-    (relaysDirty || hasPendingSyncHosts || syncingRelays || syncJustSucceeded);
+    (hasPendingSyncHosts || syncingRelays || syncJustSucceeded);
 
   const addRelayEntry = () => {
     const nextIdx = formRelays.length + 1;
@@ -568,7 +629,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
   };
 
-  const handlePushRelaysToConnected = async () => {
+  const handlePushRelaysToTargets = async (
+    targetDeviceIds?: string[],
+    singleHostLabel?: string
+  ) => {
     if (!onSyncRelaysToHosts || syncingRelays) return;
     if (totalSyncableHosts === 0) {
       setRelaySyncFeedback({
@@ -578,9 +642,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
     const cleaned = buildCleanedForm();
+    setForm((prev) => ({
+      ...prev,
+      relays: cleaned.relays,
+      relayUrl: cleaned.relayUrl,
+      relaySecret: cleaned.relaySecret,
+    }));
     onSave(cleaned);
+
+    const effectiveTargets = targetDeviceIds && targetDeviceIds.length > 0 ? targetDeviceIds : undefined;
+    const targetCount = effectiveTargets ? effectiveTargets.length : totalSyncableHosts;
+
     setSyncingRelays(true);
-    setSyncProgress({ done: 0, total: totalSyncableHosts });
+    setSyncingHostId(effectiveTargets && effectiveTargets.length === 1 ? effectiveTargets[0] : null);
+    setSyncProgress({ done: 0, total: targetCount });
     setSyncJustSucceeded(false);
     if (syncSuccessTimerRef.current) {
       window.clearTimeout(syncSuccessTimerRef.current);
@@ -588,10 +663,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     setRelaySyncFeedback({
       kind: 'info',
-      text: `正在按各自中转范围策略加密推送至 ${totalSyncableHosts} 台在线主机（热加载免重启）...`,
+      text: singleHostLabel
+        ? `正在单独加密推送最新中转策略至「${singleHostLabel}」（热加载免重启）...`
+        : effectiveTargets
+        ? `正在按变更精准加密推送至 ${targetCount} 台主机（热加载免重启）...`
+        : `正在全量加密推送最新中转策略至 ${targetCount} 台在线主机（热加载免重启）...`,
     });
     try {
-      const res = await onSyncRelaysToHosts(cleaned.relays || [], undefined, {
+      const res = await onSyncRelaysToHosts(cleaned.relays || [], effectiveTargets, {
         includeHeadless: true,
         onProgress: (done, total) => setSyncProgress({ done, total }),
       });
@@ -603,10 +682,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         syncSuccessTimerRef.current = window.setTimeout(() => {
           setSyncJustSucceeded(false);
           syncSuccessTimerRef.current = null;
-        }, 2500);
+        }, 2200);
         setRelaySyncFeedback({
           kind: 'ok',
-          text: `已同步并热加载至 ${res.succeeded.length} 台主机（${res.succeeded.join('、')} · ${nowStr}）${warnSuffix}`,
+          text:
+            res.succeeded.length === 1
+              ? `已单独同步并热加载至「${res.succeeded[0]}」（${nowStr}）${warnSuffix}`
+              : `已同步并热加载至 ${res.succeeded.length} 台主机（${res.succeeded.join('、')} · ${nowStr}）${warnSuffix}`,
         });
       } else if (res.succeeded.length > 0) {
         const failDetail = res.failed.map((f) => `${f.name}（${f.error}）`).join('；');
@@ -620,6 +702,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
     } finally {
       setSyncingRelays(false);
+      setSyncingHostId(null);
       setSyncProgress(null);
     }
   };
@@ -1611,37 +1694,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div className="settings-group-title" style={{ marginBottom: 3 }}>
                           <Send size={13} color="#60a5fa" />
-                          <span>应用并同步中转策略到全部在线主机</span>
+                          <span>主机实时挂载与单台同步</span>
                         </div>
                         <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
-                          {totalSyncableHosts > 0
-                            ? `可同步 ${totalSyncableHosts} 台在线主机（已打开标签 ${connectedHostCount} 台 · 后台静默同步 ${headlessSyncableCount} 台），按上方范围精准下发并清理多余节点，免重启即时生效${missingKeyOnlineCount > 0 ? `；另有 ${missingKeyOnlineCount} 台未保存密钥` : ''}。`
-                            : '请先在侧边栏连接主机并保存访问密钥，点此即可把上方中转与主机分配策略一键下发到全部在线主机。'}
+                          {totalSyncableHosts > 0 ? (
+                            <>
+                              点击下方任意主机胶囊可<strong>单独同步该台</strong>（已打开 {connectedHostCount} 台 · 后台可静默同步 {headlessSyncableCount} 台
+                              {missingKeyOnlineCount > 0 ? ` · ${missingKeyOnlineCount} 台未存密钥` : ''}）
+                              {offlineEnabledRelayCount > 0
+                                ? `；另有 ${offlineEnabledRelayCount} 台离线中转，上线后主机会自动挂载。`
+                                : '。'}
+                            </>
+                          ) : (
+                            '请先在侧边栏连接主机并保存访问密钥，即可在此查看各主机挂载状态或一键同步。'
+                          )}
                         </div>
                       </div>
                       <button
                         type="button"
-                        className={`btn btn-sm ${syncJustSucceeded ? 'relay-sync-btn succeeded' : 'btn-primary relay-sync-btn'}`}
+                        className="btn btn-sm relay-sync-all-btn"
                         disabled={syncingRelays || totalSyncableHosts === 0}
-                        onClick={() => void handlePushRelaysToConnected()}
+                        title={`强制把最新中转策略全量重新推送至全部 ${totalSyncableHosts} 台在线主机`}
+                        onClick={() => void handlePushRelaysToTargets(undefined)}
                       >
-                        {syncJustSucceeded ? (
-                          <>
-                            <Check size={13} />
-                            同步成功
-                          </>
-                        ) : (
-                          <>
-                            <RefreshCw size={12} className={syncingRelays ? 'spin' : ''} />
-                            {syncingRelays
-                              ? syncProgress && syncProgress.total > 0
-                                ? `同步中 ${syncProgress.done}/${syncProgress.total}`
-                                : '同步中...'
-                              : totalSyncableHosts > 0
-                              ? `应用并同步 (${totalSyncableHosts}台)`
-                              : '暂无可同步主机'}
-                          </>
-                        )}
+                        <RefreshCw size={11} className={syncingRelays && !syncingHostId ? 'spin' : ''} />
+                        {syncingRelays && !syncingHostId && syncProgress && syncProgress.total > 0
+                          ? `${syncProgress.done}/${syncProgress.total}`
+                          : '全量重推'}
                       </button>
                     </div>
                     {relaySyncFeedback && (
@@ -1657,25 +1736,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span className="relay-host-chips-label">实时挂载状态</span>
                         <div className="relay-host-chips">
                           {hostRelayStatuses.map((h) => {
-                            const expectedKeys = getHostExpectedRelayKeys(h);
+                            const onlineExpectedKeys = getHostOnlineExpectedKeys(h);
                             const mountedSet = new Set((h.mountedUrls || []).filter(Boolean));
-                            const hasMissing = Array.from(expectedKeys).some((k) => !mountedSet.has(k));
-                            const hasExtra = Array.from(mountedSet).some((k) => !expectedKeys.has(k));
-                            const isMatched = !hasMissing && !hasExtra;
-                            const expectedCount = expectedKeys.size;
-                            const expectedNames = Array.from(expectedKeys).map((k) => {
+                            const hasMissing = Array.from(onlineExpectedKeys).some((k) => !mountedSet.has(k));
+                            const hasExtra = Array.from(mountedSet).some((k) => !onlineExpectedKeys.has(k));
+                            const isPending = pendingSyncHostIdSet.has(h.id);
+                            const isMatched = !hasMissing && !hasExtra && !isPending;
+                            const expectedCount = onlineExpectedKeys.size;
+                            const expectedNames = Array.from(onlineExpectedKeys).map((k) => {
                               const found = formRelays.find((r) => r.url.trim() && normalizeRelayKey(r.url) === k);
                               return found?.name.trim() || k;
                             });
+                            const canSyncThis = isHostSyncable(h);
+                            const isThisSyncing = syncingRelays && syncingHostId === h.id;
                             return (
-                              <span
+                              <button
                                 key={h.id}
-                                className={`relay-host-chip ${isMatched ? 'is-full' : 'is-partial'}`}
+                                type="button"
+                                disabled={syncingRelays || !canSyncThis}
+                                className={`relay-host-chip ${isMatched ? 'is-full' : 'is-partial'} ${canSyncThis ? 'is-clickable' : ''}`}
                                 title={
-                                  isMatched
-                                    ? `${h.name} 已按策略挂载 ${h.mountedCount}/${expectedCount} 台中转${h.mountedNames.length ? `：${h.mountedNames.join('、')}` : ''}`
-                                    : `${h.name} 待同步：当前已挂载 ${h.mountedNames.length ? h.mountedNames.join('、') : '无'} → 策略目标 ${expectedNames.length ? expectedNames.join('、') : '无'}`
+                                  !canSyncThis
+                                    ? `${h.name} 尚未保存访问密钥或当前离线，无法后台同步`
+                                    : isMatched
+                                    ? `${h.name} 已按在线中转策略挂载 ${h.mountedCount}/${expectedCount} 台${h.mountedNames.length ? `（${h.mountedNames.join('、')}）` : ''} · 点击可单独重新同步此主机`
+                                    : `${h.name} 待同步：当前已挂载 ${h.mountedNames.length ? h.mountedNames.join('、') : '无'} → 目标 ${expectedNames.length ? expectedNames.join('、') : '无'} · 点击立即单独同步此主机`
                                 }
+                                onClick={() => void handlePushRelaysToTargets([h.id], h.name)}
                               >
                                 <span className="relay-host-chip-name">{h.name}</span>
                                 {h.mountedNames.length > 0 ? (
@@ -1685,14 +1772,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 ) : (
                                   <span className="relay-host-chip-ratio">0/{expectedCount}</span>
                                 )}
-                                {isMatched ? (
+                                {isThisSyncing ? (
+                                  <RefreshCw size={11} className="spin" style={{ flexShrink: 0 }} />
+                                ) : isMatched ? (
                                   <Check size={11} style={{ flexShrink: 0 }} />
                                 ) : (
                                   <span className="relay-host-chip-ratio">
                                     {h.mountedCount}→{expectedCount}
                                   </span>
                                 )}
-                              </span>
+                              </button>
                             );
                           })}
                         </div>
@@ -1977,7 +2066,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <footer className="settings-pane-footer">
             <span className={`settings-dirty-hint ${isDirty || (activeTab === 'relay' && hasPendingSyncHosts) ? 'dirty' : ''}`}>
               {showFooterRelaySync && !syncingRelays && !syncJustSucceeded
-                ? '● 中转策略待下发，点右侧「保存并同步」立即生效'
+                ? `● ${pendingSyncCount} 台主机中转策略待下发，点右侧「保存并同步」生效`
                 : isDirty
                 ? '● 有尚未保存的更改'
                 : vaultSync?.meta.enabled && vaultSync.unlocked
@@ -2007,7 +2096,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     className={`btn ${syncJustSucceeded ? 'relay-footer-sync-btn succeeded' : 'btn-primary relay-footer-sync-btn'}`}
                     disabled={installing || syncingRelays}
-                    onClick={() => void handlePushRelaysToConnected()}
+                    onClick={() =>
+                      void handlePushRelaysToTargets(
+                        pendingSyncHostIds.length > 0 ? pendingSyncHostIds : undefined
+                      )
+                    }
                   >
                     {syncJustSucceeded ? (
                       <>
@@ -2021,7 +2114,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           ? syncProgress && syncProgress.total > 0
                             ? `同步中 ${syncProgress.done}/${syncProgress.total}`
                             : '同步中...'
-                          : `保存并同步 (${totalSyncableHosts}台)`}
+                          : `保存并同步 (${pendingSyncCount}台)`}
                       </>
                     )}
                   </button>
