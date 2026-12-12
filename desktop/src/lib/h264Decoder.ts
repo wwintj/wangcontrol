@@ -7,6 +7,7 @@ type AnnexBDecoderConfig = VideoDecoderConfig & {
 };
 
 let hevcProbePromise: Promise<string | null> | null = null;
+let hevcCachedSupported: boolean | null = null;
 
 async function probeSupportedHEVCCodec(): Promise<string | null> {
   if (typeof VideoDecoder === 'undefined' || typeof VideoDecoder.isConfigSupported !== 'function') {
@@ -61,10 +62,20 @@ export class WebCodecsH264Decoder {
     return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
   }
 
+  public static getCachedHEVCSupported(): boolean | null {
+    return hevcCachedSupported;
+  }
+
   public static async getSupportedHEVCCodec(): Promise<string | null> {
-    if (!WebCodecsH264Decoder.isSupported()) return null;
+    if (!WebCodecsH264Decoder.isSupported()) {
+      hevcCachedSupported = false;
+      return null;
+    }
     if (!hevcProbePromise) {
-      hevcProbePromise = probeSupportedHEVCCodec();
+      hevcProbePromise = probeSupportedHEVCCodec().then((codec) => {
+        hevcCachedSupported = codec !== null;
+        return codec;
+      });
     }
     return hevcProbePromise;
   }
@@ -352,4 +363,10 @@ export class WebCodecsH264Decoder {
     this.consecutiveErrors = 0;
     this.fallbackTriggered = false;
   }
+}
+
+// Pre-warm hardware HEVC probe at module load so opening a LAN high-refresh tab has
+// synchronous HEVC capability info before the first stream config is sent.
+if (typeof VideoDecoder !== 'undefined') {
+  void WebCodecsH264Decoder.getSupportedHEVCCodec();
 }

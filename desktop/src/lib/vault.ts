@@ -152,6 +152,7 @@ export interface VaultPayload {
   schema_version: 1;
   relays: RelayEntry[];
   default_access_secret: string;
+  default_access_secret_updated_at?: number;
   device_secrets: Record<string, string>;
   manual_devices: ManualDevice[];
   direct_endpoints: Record<string, DirectEndpointRecord>;
@@ -434,6 +435,9 @@ export function collectLocalVaultPayload(
     schema_version: 1,
     relays,
     default_access_secret: settings.defaultAccessSecret || '',
+    ...(settings.defaultAccessSecretUpdatedAt
+      ? { default_access_secret_updated_at: settings.defaultAccessSecretUpdatedAt }
+      : {}),
     device_secrets: { ...deviceSecrets },
     manual_devices: [...manualDevices],
     direct_endpoints: { ...directEndpoints },
@@ -513,10 +517,29 @@ export function mergeVaultPayloads(local: VaultPayload, incoming: VaultPayload):
     mergedTunnels[devId] = Array.from(byTarget.values());
   }
 
+  // 6. Default access secret: timestamp-wins so explicitly clearing it to "" propagates across
+  //    Mac / Windows instead of being resurrected by an older non-empty vault entry.
+  const localSecTs = local.default_access_secret_updated_at || 0;
+  const incomingSecTs = incoming.default_access_secret_updated_at || 0;
+  let mergedDefaultSecret: string;
+  let mergedDefaultSecretTs: number | undefined;
+  if (localSecTs > 0 || incomingSecTs > 0) {
+    if (incomingSecTs >= localSecTs) {
+      mergedDefaultSecret = incoming.default_access_secret || '';
+      mergedDefaultSecretTs = incomingSecTs;
+    } else {
+      mergedDefaultSecret = local.default_access_secret || '';
+      mergedDefaultSecretTs = localSecTs;
+    }
+  } else {
+    mergedDefaultSecret = incoming.default_access_secret || local.default_access_secret || '';
+  }
+
   return {
     schema_version: 1,
     relays: mergedRelays,
-    default_access_secret: incoming.default_access_secret || local.default_access_secret || '',
+    default_access_secret: mergedDefaultSecret,
+    ...(mergedDefaultSecretTs ? { default_access_secret_updated_at: mergedDefaultSecretTs } : {}),
     device_secrets: mergedSecrets,
     manual_devices: Array.from(manualMap.values()),
     direct_endpoints: mergedDirect,
@@ -585,7 +608,14 @@ export function applyVaultPayload(payload: VaultPayload, currentSettings: AppSet
     relays,
     relayUrl: primary?.url || '',
     relaySecret: primary?.secret || '',
-    defaultAccessSecret: payload.default_access_secret ?? currentSettings.defaultAccessSecret,
+    defaultAccessSecret:
+      typeof payload.default_access_secret === 'string'
+        ? payload.default_access_secret
+        : currentSettings.defaultAccessSecret,
+    ...(typeof payload.default_access_secret_updated_at === 'number' &&
+    payload.default_access_secret_updated_at > 0
+      ? { defaultAccessSecretUpdatedAt: payload.default_access_secret_updated_at }
+      : {}),
   };
   const nextDeviceSecrets = { ...(payload.device_secrets || {}) };
   const nextManualDevices = Array.isArray(payload.manual_devices) ? [...payload.manual_devices] : [];

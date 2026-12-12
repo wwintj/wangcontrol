@@ -197,6 +197,57 @@ const PRESETS: Record<
   mobile: { label: '极速移动', quality: 40, max_fps: 30, maxWidth: 1280, bitrate_kbps: 900 },
 };
 
+const LAN_AUTO_HIGH_REFRESH_MIN_HZ = 90;
+
+function findDisplayByIndex(displays: HostInfo['displays'] | undefined, idx: number) {
+  if (!Array.isArray(displays) || displays.length === 0) return undefined;
+  return displays.find((d) => d.index === idx) || displays[idx] || displays[0];
+}
+
+function isHostInfoHeadless(info: HostInfo | null | undefined, fallbackOs?: string): boolean {
+  if (!info) return false;
+  if ((info.desktop_status || '').toLowerCase().startsWith('headless')) return true;
+  const os = (info.os || fallbackOs || '').toLowerCase();
+  return (
+    os === 'linux' &&
+    Array.isArray(info.displays) &&
+    info.displays.length === 1 &&
+    (info.displays[0]?.name || '').toLowerCase() === 'headless'
+  );
+}
+
+function evaluateLanAutoHighRefresh(
+  info: HostInfo | null | undefined,
+  dispIndex: number,
+  clientHEVC: boolean,
+  hevcRuntimeFailed: boolean,
+  fallbackOs?: string
+): {
+  promote: boolean;
+  needsHEVC: boolean;
+  disp?: HostInfo['displays'][number];
+} {
+  if (!info || isHostInfoHeadless(info, fallbackOs)) {
+    return { promote: false, needsHEVC: false };
+  }
+  const disp = findDisplayByIndex(info.displays, dispIndex);
+  if (!disp) return { promote: false, needsHEVC: false };
+  const hz = disp.refresh_rate || 0;
+  if (hz < LAN_AUTO_HIGH_REFRESH_MIN_HZ) {
+    return { promote: false, needsHEVC: false, disp };
+  }
+  const is4K = disp.width >= 3000 || disp.height >= 2000;
+  if (is4K) {
+    // 4K >60fps requires HEVC (H.264 Level 5.2 is strictly capped at 4K@60fps).
+    // Only auto-promote 4K high-refresh when both ends support hardware HEVC.
+    const canHEVC = Boolean(info.hevc_available) && clientHEVC && !hevcRuntimeFailed;
+    return canHEVC ? { promote: true, needsHEVC: true, disp } : { promote: false, needsHEVC: false, disp };
+  }
+  // 2K / 1080p / custom gaming resolutions (e.g. 1600x1200@160Hz, 2560x1440@144Hz):
+  // H.264 Level 5.2 natively supports 120fps+.
+  return { promote: true, needsHEVC: false, disp };
+}
+
 const IME_MODE_STORAGE_KEY = 'wangcontrol_ime_mode_v1';
 type ImeBridgeMode = 'remote' | 'local';
 
@@ -264,7 +315,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [displayIdx, setDisplayIdx] = useState(0);
   const [preset, setPreset] = useState<QualityPreset>('lan-4k');
   const [videoCodec, setVideoCodec] = useState<VideoCodecMode>('h264');
-  const [clientHEVCSupported, setClientHEVCSupported] = useState(false);
+  const [clientHEVCSupported, setClientHEVCSupported] = useState<boolean>(
+    () => WebCodecsH264Decoder.getCachedHEVCSupported() === true
+  );
   const initialIsWinHost = (tab.device.os || '').toLowerCase() === 'windows';
   const initialIsMacHost = (tab.device.os || '').toLowerCase() === 'darwin';
   const isWindowsHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'windows';
@@ -423,6 +476,23 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const isFloatingFs = !isHeadlessHost && fullscreen && tab.activeView === 'desktop';
   const userPickedPresetTierRef = useRef<'lan' | 'direct' | 'relay' | null>(null);
   const lastTransportTierRef = useRef<'lan' | 'direct' | 'relay' | null>(null);
+  const userPickedCodecRef = useRef(false);
+  const hevcRuntimeFailedRef = useRef(false);
+  const autoHighRefreshAppliedRef = useRef(false);
+  const autoHevcAppliedRef = useRef(false);
+  const lastAutoHighRefreshToastKeyRef = useRef('');
+  const transportRef = useRef<TransportKind | undefined>(transport);
+  transportRef.current = transport;
+  const hostInfoRef = useRef<HostInfo | null>(hostInfo);
+  hostInfoRef.current = hostInfo;
+  const displayIdxRef = useRef<number>(displayIdx);
+  displayIdxRef.current = displayIdx;
+  const presetRef = useRef<QualityPreset>(preset);
+  presetRef.current = preset;
+  const videoCodecRef = useRef<VideoCodecMode>(videoCodec);
+  videoCodecRef.current = videoCodec;
+  const clientHEVCSupportedRef = useRef<boolean>(clientHEVCSupported);
+  clientHEVCSupportedRef.current = clientHEVCSupported;
   const autoSwitchedTerminalRef = useRef(false);
   const activeViewRef = useRef(tab.activeView);
   activeViewRef.current = tab.activeView;
@@ -446,6 +516,108 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const upgradeWatchRef = useRef<{ targetVersion: string; prevVersion: string; timer: number } | null>(null);
   const pendingControlRef = useRef<Map<string, (resp: ControlResp) => void>>(new Map());
   const pendingDropFileRef = useRef<Map<string, (resp: FileResp) => void>>(new Map());
+
+  const showTimedDropToast = useCallback(
+    (
+      toast: {
+        kind: 'uploading' | 'downloading' | 'done' | 'error';
+        title: string;
+        meta?: string;
+        detail?: string;
+        pct?: number;
+        isTransfer?: boolean;
+        fileIndex?: number;
+        fileCount?: number;
+        doneBytes?: number;
+        totalBytes?: number;
+        speed?: string;
+        eta?: string;
+        revealPath?: string;
+      },
+      autoHideMs = 0
+    ) => {
+      if (dropToastTimerRef.current) {
+        clearTimeout(dropToastTimerRef.current);
+        dropToastTimerRef.current = null;
+      }
+      setDropToast(toast);
+      if (autoHideMs > 0) {
+        dropToastTimerRef.current = window.setTimeout(() => {
+          setDropToast(null);
+          dropToastTimerRef.current = null;
+        }, autoHideMs);
+      }
+    },
+    []
+  );
+
+  const applyLanHighRefreshPolicy = useCallback(
+    (info: HostInfo | null | undefined, dispIndex: number, allowToast: boolean) => {
+      if (transportRef.current !== 'LAN') return;
+      if (userPickedPresetTierRef.current === 'lan') return;
+      const evalRes = evaluateLanAutoHighRefresh(
+        info,
+        dispIndex,
+        clientHEVCSupportedRef.current,
+        hevcRuntimeFailedRef.current,
+        deviceRef.current.os
+      );
+      if (evalRes.promote && evalRes.disp) {
+        const didPromotePreset = presetRef.current !== 'gaming-120';
+        let didAutoSwitchHEVC = false;
+        if (didPromotePreset) {
+          presetRef.current = 'gaming-120';
+          setPreset('gaming-120');
+        }
+        autoHighRefreshAppliedRef.current = true;
+        if (evalRes.needsHEVC && !userPickedCodecRef.current && videoCodecRef.current === 'h264') {
+          videoCodecRef.current = 'hevc';
+          setVideoCodec('hevc');
+          autoHevcAppliedRef.current = true;
+          didAutoSwitchHEVC = true;
+        }
+        if (allowToast && (didPromotePreset || didAutoSwitchHEVC)) {
+          const hz = evalRes.disp.refresh_rate || 120;
+          const toastKey = `${dispIndex}:${evalRes.disp.width}x${evalRes.disp.height}@${hz}:${evalRes.needsHEVC ? 'hevc' : 'h264'}`;
+          if (
+            lastAutoHighRefreshToastKeyRef.current !== toastKey &&
+            visibleRef.current &&
+            activeViewRef.current === 'desktop'
+          ) {
+            lastAutoHighRefreshToastKeyRef.current = toastKey;
+            showTimedDropToast(
+              evalRes.needsHEVC
+                ? {
+                    kind: 'done',
+                    title: `局域网检测到 4K ${hz}Hz 高刷屏，已自动开启 120Hz + H.265`,
+                    detail: '原生高刷零拷贝串流已就绪，随时可在顶部切回「原生 4K」60fps',
+                  }
+                : {
+                    kind: 'done',
+                    title: `局域网检测到 ${hz}Hz 高刷屏，已自动开启 电竞 120Hz`,
+                    detail: '已匹配高刷低延迟模式，随时可在顶部切换其他画质档位',
+                  },
+              3800
+            );
+          }
+        }
+      } else if (autoHighRefreshAppliedRef.current) {
+        // Switched to a 60Hz display (or non-HEVC 4K) while still in auto-LAN mode:
+        // cleanly return to native 4K 60fps and undo auto-HEVC unless user explicitly chose it.
+        autoHighRefreshAppliedRef.current = false;
+        if (presetRef.current === 'gaming-120') {
+          presetRef.current = 'lan-4k';
+          setPreset('lan-4k');
+        }
+        if (autoHevcAppliedRef.current && !userPickedCodecRef.current && videoCodecRef.current === 'hevc') {
+          videoCodecRef.current = 'h264';
+          setVideoCodec('h264');
+          autoHevcAppliedRef.current = false;
+        }
+      }
+    },
+    [showTimedDropToast]
+  );
 
   const clipPayloadKey = (p: ClipboardPayload): string => {
     if (p.files && p.files.length > 0) {
@@ -693,6 +865,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         (reason) => {
           // Auto-fallback to incremental JPEG if hardware/software H.264 decoder encounters persistent errors
+          autoHevcAppliedRef.current = false;
+          videoCodecRef.current = 'jpeg';
           setVideoCodec('jpeg');
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
@@ -705,7 +879,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         },
         (reason) => {
           // If HEVC encounters an error on this platform, cleanly step down to H.264 instead of JPEG
+          hevcRuntimeFailedRef.current = true;
+          autoHevcAppliedRef.current = false;
+          videoCodecRef.current = 'h264';
           setVideoCodec('h264');
+          if (autoHighRefreshAppliedRef.current && userPickedPresetTierRef.current !== 'lan') {
+            autoHighRefreshAppliedRef.current = false;
+            if (presetRef.current === 'gaming-120') {
+              presetRef.current = 'lan-4k';
+              setPreset('lan-4k');
+            }
+          }
           h264DecoderRef.current?.reset();
           if (dropToastTimerRef.current) clearTimeout(dropToastTimerRef.current);
           setDropToast({
@@ -729,7 +913,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   useEffect(() => {
     let alive = true;
     void WebCodecsH264Decoder.isHEVCSupported().then((ok) => {
-      if (alive) setClientHEVCSupported(ok);
+      if (alive) {
+        clientHEVCSupportedRef.current = ok;
+        setClientHEVCSupported(ok);
+      }
     });
     return () => {
       alive = false;
@@ -803,6 +990,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             setRemoteClipCard(null);
           }
           if (tr) {
+            transportRef.current = tr;
             setTransport(tr);
             setActiveRelayName(tr === 'Relay' ? relayName || tab.preferredRelayName || '' : '');
             setActiveRelayUrl(tr === 'Relay' ? relayUrl || tab.preferredRelayUrl || '' : '');
@@ -816,13 +1004,38 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               lastTransportTierRef.current = tier;
               if (tierChanged && userPickedPresetTierRef.current !== tier) {
                 userPickedPresetTierRef.current = null;
-                setPreset(tier === 'lan' ? 'lan-4k' : tier === 'relay' ? 'travel' : 'lan-fast');
+                lastAutoHighRefreshToastKeyRef.current = '';
+                if (tier === 'lan') {
+                  if (hostInfoRef.current) {
+                    applyLanHighRefreshPolicy(hostInfoRef.current, displayIdxRef.current, true);
+                    if (!autoHighRefreshAppliedRef.current && presetRef.current !== 'lan-4k') {
+                      presetRef.current = 'lan-4k';
+                      setPreset('lan-4k');
+                    }
+                  } else {
+                    autoHighRefreshAppliedRef.current = false;
+                    presetRef.current = 'lan-4k';
+                    setPreset('lan-4k');
+                  }
+                } else {
+                  autoHighRefreshAppliedRef.current = false;
+                  const nextPreset: QualityPreset = tier === 'relay' ? 'travel' : 'lan-fast';
+                  presetRef.current = nextPreset;
+                  setPreset(nextPreset);
+                  if (autoHevcAppliedRef.current && !userPickedCodecRef.current && videoCodecRef.current === 'hevc') {
+                    videoCodecRef.current = 'h264';
+                    setVideoCodec('h264');
+                    autoHevcAppliedRef.current = false;
+                  }
+                }
               }
             }
           }
         },
         onHostInfo: (info) => {
+          hostInfoRef.current = info;
           setHostInfo(info);
+          applyLanHighRefreshPolicy(info, displayIdxRef.current, true);
           const gotVer = normalizeVersion(info.agent_version);
           if (gotVer) {
             hostVersionRef.current = gotVer;
@@ -1097,8 +1310,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   //    returning home from a cellular hotspot seamlessly promotes all open tabs back to LAN (~2-5ms)!
   const statusRef = useRef<SessionStatus>(status);
   statusRef.current = status;
-  const transportRef = useRef<TransportKind | undefined>(transport);
-  transportRef.current = transport;
   const upgradingAgentRef = useRef<boolean>(upgradingAgent);
   upgradingAgentRef.current = upgradingAgent;
   const lanProbeInFlightRef = useRef<boolean>(false);
@@ -1627,16 +1838,25 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     };
   }, []);
 
-  // Sync streaming config whenever view, visibility, preset, codec, or display changes
+  // Re-evaluate LAN auto high-refresh when switching monitors or once async HEVC probe resolves
   useEffect(() => {
-    if (status !== 'connected' || !sessionRef.current) return;
+    if (status !== 'connected' || transport !== 'LAN' || !hostInfo) return;
+    applyLanHighRefreshPolicy(hostInfo, displayIdx, true);
+  }, [status, transport, hostInfo, displayIdx, clientHEVCSupported, applyLanHighRefreshPolicy]);
+
+  // Sync streaming config whenever view, visibility, preset, codec, or display changes.
+  // Wait for initial hostInfo so the very first encoder launch uses the exact codec & refresh tier
+  // (e.g. LAN 4K@144Hz -> gaming-120 + H.265 on Frame #1 with zero double-ffmpeg restart).
+  useEffect(() => {
+    if (status !== 'connected' || !sessionRef.current || !hostInfo) return;
     const p = PRESETS[preset];
     const shouldPause = isHeadlessHost || !visible || tab.activeView !== 'desktop';
     const canH264 = Boolean(hostInfo?.h264_available) && WebCodecsH264Decoder.isSupported();
     const canHEVC = Boolean(hostInfo?.hevc_available) && clientHEVCSupported;
     const useHEVC = videoCodec === 'hevc' && canHEVC;
     const useH264 = (videoCodec === 'h264' || (videoCodec === 'hevc' && !canHEVC)) && canH264;
-    const dispW = hostInfo?.displays?.[displayIdx]?.width || 0;
+    const activeDisp = findDisplayByIndex(hostInfo?.displays, displayIdx);
+    const dispW = activeDisp?.width || 0;
     let effectiveScale = 1.0;
     if (p.maxWidth > 0 && dispW > p.maxWidth) {
       effectiveScale = Math.max(0.45, Math.min(1.0, p.maxWidth / dispW));
@@ -2300,37 +2520,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       setFsHover(false);
       fsHideTimerRef.current = null;
     }, 360);
-  };
-
-  const showTimedDropToast = (
-    toast: {
-      kind: 'uploading' | 'downloading' | 'done' | 'error';
-      title: string;
-      meta?: string;
-      detail?: string;
-      pct?: number;
-      isTransfer?: boolean;
-      fileIndex?: number;
-      fileCount?: number;
-      doneBytes?: number;
-      totalBytes?: number;
-      speed?: string;
-      eta?: string;
-      revealPath?: string;
-    },
-    autoHideMs = 0
-  ) => {
-    if (dropToastTimerRef.current) {
-      clearTimeout(dropToastTimerRef.current);
-      dropToastTimerRef.current = null;
-    }
-    setDropToast(toast);
-    if (autoHideMs > 0) {
-      dropToastTimerRef.current = window.setTimeout(() => {
-        setDropToast(null);
-        dropToastTimerRef.current = null;
-      }, autoHideMs);
-    }
   };
 
   const sendDropFileReq = (req: Record<string, unknown>, timeoutMs = 45000): Promise<FileResp> => {
@@ -3290,7 +3479,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   className="select-sm"
                   value={displayIdx}
                   onChange={(e) => {
-                    setDisplayIdx(Number(e.target.value));
+                    const nextIdx = Number(e.target.value);
+                    displayIdxRef.current = nextIdx;
+                    setDisplayIdx(nextIdx);
+                    applyLanHighRefreshPolicy(hostInfo, nextIdx, true);
                     e.currentTarget.blur();
                     refocusDesktop();
                   }}
@@ -3311,20 +3503,24 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   const nextPreset = e.target.value as QualityPreset;
                   userPickedPresetTierRef.current =
                     transport === 'LAN' ? 'lan' : transport === 'Relay' ? 'relay' : 'direct';
+                  autoHighRefreshAppliedRef.current = false;
+                  presetRef.current = nextPreset;
                   setPreset(nextPreset);
                   // On a true 4K high-refresh (>65Hz) display, H.264 Level 5.2 caps at 60fps whereas
                   // HEVC (H.265) Level 5.2 natively decodes 4K 120Hz on Apple Silicon VideoToolbox.
-                  const curDisp = hostInfo?.displays?.[displayIdx];
+                  const curDisp = findDisplayByIndex(hostInfo?.displays, displayIdx);
                   const canHEVC = Boolean(hostInfo?.hevc_available) && clientHEVCSupported;
                   if (
                     nextPreset === 'gaming-120' &&
                     curDisp &&
-                    curDisp.width >= 3000 &&
+                    (curDisp.width >= 3000 || curDisp.height >= 2000) &&
                     (curDisp.refresh_rate || 0) > 65 &&
                     canHEVC &&
                     videoCodec === 'h264'
                   ) {
+                    videoCodecRef.current = 'hevc';
                     setVideoCodec('hevc');
+                    autoHevcAppliedRef.current = false;
                     showTimedDropToast(
                       {
                         kind: 'done',
@@ -3351,7 +3547,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                   e.currentTarget.blur();
                   refocusDesktop();
                 }}
-                title="画质与帧率策略（60Hz 显示器推荐「原生 4K」，120Hz+ 高刷屏可选「电竞 120Hz」）"
+                title="画质与帧率策略（局域网高刷屏自动切「电竞 120Hz」+ H.265，60Hz 屏默认「原生 4K」，手动切换后优先遵循你的选择）"
               >
                 {Object.entries(PRESETS).map(([k, v]) => (
                   <option key={k} value={k}>
@@ -3394,7 +3590,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                     : activeMode === 'h264'
                     ? hostInfo.h264_encoder || 'H.264'
                     : '脏矩形分块';
-                const curDisp = hostInfo?.displays?.[displayIdx];
+                const curDisp = findDisplayByIndex(hostInfo?.displays, displayIdx);
                 const dispHzHint = curDisp?.refresh_rate
                   ? ` · 屏 ${curDisp.width}×${curDisp.height}@${curDisp.refresh_rate}Hz`
                   : '';
@@ -3412,6 +3608,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                     title={`当前编码：${label} (${encInfo}${zeroCopyHint}${dispHzHint}) · 点击切换 ${canHEVC ? 'H.264 / H.265 / 分块' : 'H.264 / 分块'}`}
                     onClick={() => {
                       h264DecoderRef.current?.reset();
+                      userPickedCodecRef.current = true;
+                      autoHevcAppliedRef.current = false;
+                      if (nextMode === 'hevc') {
+                        hevcRuntimeFailedRef.current = false;
+                      }
+                      videoCodecRef.current = nextMode;
                       setVideoCodec(nextMode);
                       refocusDesktop();
                     }}

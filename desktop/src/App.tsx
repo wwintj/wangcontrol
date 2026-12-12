@@ -526,7 +526,17 @@ export const App: React.FC = () => {
   }, []);
 
   const saveSettings = (next: AppSettings) => {
-    const normalized = normalizeSettings(next);
+    const prevSecret = (settingsRef.current.defaultAccessSecret || '').trim();
+    const nextSecret = (next.defaultAccessSecret || '').trim();
+    const normalized = normalizeSettings({
+      ...next,
+      defaultAccessSecret: nextSecret,
+      defaultAccessSecretUpdatedAt:
+        nextSecret !== prevSecret
+          ? Date.now()
+          : next.defaultAccessSecretUpdatedAt ?? settingsRef.current.defaultAccessSecretUpdatedAt,
+    });
+    settingsRef.current = normalized;
     setSettings(normalized);
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
     scheduleVaultAutoPushRef.current();

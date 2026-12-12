@@ -505,7 +505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const isDirty =
     relaysDirty ||
-    form.defaultAccessSecret !== settings.defaultAccessSecret ||
+    form.defaultAccessSecret.trim() !== (settings.defaultAccessSecret || '').trim() ||
     form.macKeymapMode !== settings.macKeymapMode ||
     form.githubRepo !== settings.githubRepo ||
     form.githubToken !== settings.githubToken;
@@ -787,6 +787,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleGenerateAccess = () => {
     setForm((prev) => ({ ...prev, defaultAccessSecret: generateRandomSecret(8) }));
     setShowAccessSec(true);
+  };
+
+  const handleClearAccess = () => {
+    setForm((prev) => ({ ...prev, defaultAccessSecret: '' }));
+    setShowAccessSec(false);
+    setCopiedAccess(false);
   };
 
   const handleCheckUpdate = async () => {
@@ -1129,7 +1135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : undefined,
                       }}
                       type={showAccessSec ? 'text' : 'password'}
-                      placeholder="与被控机上设置的 Access Secret 一致"
+                      placeholder="留空（推荐）：部署新主机自动生成独立随机密钥"
                       value={form.defaultAccessSecret}
                       onChange={(e) => setForm({ ...form, defaultAccessSecret: e.target.value })}
                     />
@@ -1137,6 +1143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       className="btn btn-sm"
                       onClick={() => setShowAccessSec((v) => !v)}
+                      disabled={!form.defaultAccessSecret}
                       title={showAccessSec ? '隐藏密钥' : '显示明文密钥'}
                     >
                       {showAccessSec ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -1159,9 +1166,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Sparkles size={12} color="#60a5fa" />
                       随机生成默认密钥
                     </button>
-                    <span className="field-hint" style={{ margin: 0 }}>
-                      可在首次连接新设备时一键填入复用，中转服务器全程无法解密画面或按键
-                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm secret-clear-btn"
+                      onClick={handleClearAccess}
+                      disabled={!form.defaultAccessSecret.trim()}
+                      title="清空默认密钥（保存后同步清空云端配置库，不影响已保存的各主机独立密钥）"
+                    >
+                      <Trash2 size={12} />
+                      清空默认密钥
+                    </button>
+                  </div>
+                  <div className="field-hint" style={{ marginTop: 8, marginBottom: 0 }}>
+                    留空更安全：新部署的主机会自动生成独立随机密钥；清空并保存后会同步至多端配置库，不影响已连接主机的独立密钥
                   </div>
                 </div>
 

@@ -20,6 +20,8 @@ export interface AppSettings {
   relaySecret: string;
   relays?: RelayEntry[];
   defaultAccessSecret: string;
+  /** Timestamp (ms) when defaultAccessSecret was last explicitly edited or cleared, for conflict-free E2EE Vault sync. */
+  defaultAccessSecretUpdatedAt?: number;
   macKeymapMode: MacKeymapMode;
   defaultQuality: number;
   defaultMaxFps: number;

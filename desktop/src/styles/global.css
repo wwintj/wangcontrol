@@ -2969,12 +2969,30 @@ select.select-sm {
   gap: 6px;
 }
 
+.secret-input-row .btn {
+  width: 78px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .secret-quick-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-top: 9px;
   flex-wrap: wrap;
+}
+
+.secret-clear-btn:not(:disabled) {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.28);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.secret-clear-btn:not(:disabled):hover {
+  color: #fecaca;
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.16);
 }
 
 .sync-remote-toggle {
