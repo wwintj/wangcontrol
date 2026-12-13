@@ -833,9 +833,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               return;
             }
             const now = performance.now();
-            // Burst guard: only skip drawing an intermediate frame when newer frames are already
-            // queued in VideoDecoder AND we just drew < 4ms ago (e.g. TCP burst recovery).
-            if (pendingQueue >= 2 && now - lastVideoDrawTsRef.current < 4) {
+            // Burst guard: only skip intermediate blits during genuine multi-frame TCP burst
+            // catch-up (pendingQueue >= 4) so normal 120Hz micro-jitter (2-3 frames) renders full FPS
+            // while true bursts still snap instantaneously to the latest frame with zero lag!
+            if (pendingQueue >= 4 && now - lastVideoDrawTsRef.current < 3) {
               return;
             }
             const canvas = canvasRef.current;

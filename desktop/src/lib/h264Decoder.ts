@@ -57,6 +57,7 @@ export class WebCodecsH264Decoder {
   private chunksSinceOutput = 0;
   private firstInputSinceOutputAt = 0;
   private silentStallCount = 0;
+  private highQueueSince = 0;
 
   public static isSupported(): boolean {
     return typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
@@ -186,6 +187,10 @@ export class WebCodecsH264Decoder {
           this.silentStallCount = 0;
           try {
             const q = this.decoder && this.decoder.state === 'configured' ? this.decoder.decodeQueueSize : 0;
+            const softQ = this.preferSoftware ? 16 : 36;
+            if (q < softQ) {
+              this.highQueueSince = 0;
+            }
             this.onFrame(frame, q);
           } catch (err) {
             try {
@@ -292,15 +297,27 @@ export class WebCodecsH264Decoder {
       }
       return;
     }
-    // Backpressure guard: allow hardware decoders (Apple VideoToolbox / Windows D3D11VA) to absorb
-    // Wi-Fi AWDL or WAN Direct burst arrivals without dropping the entire 2-second GOP (0fps!),
-    // while keeping a tighter 12-frame guard for software fallback.
-    const maxDecodeQueue = this.preferSoftware ? 12 : 28;
-    if (!isKeyframe && this.decoder.decodeQueueSize >= maxDecodeQueue) {
+    // Sustained-overload backpressure guard:
+    // VideoDecoder.decode() is asynchronous, so a normal 150-350ms Wi-Fi AWDL or WAN Direct TCP
+    // burst can deliver 25-40 frames within ~2ms (pushing decodeQueueSize up briefly) even though
+    // VideoToolbox / D3D11VA finishes draining them in ~15-50ms. Never nuke an entire 2-second GOP
+    // (0fps!) on a momentary queue spike; only drop to the next IDR if the queue stays above softQ
+    // continuously for sustainMs OR hits the hard emergency ceiling!
+    const softQ = this.preferSoftware ? 16 : 36;
+    const hardQ = this.preferSoftware ? 40 : 90;
+    const sustainMs = this.preferSoftware ? 650 : 900;
+    const qSize = this.decoder.decodeQueueSize;
+    const nowMs = performance.now();
+    if (qSize < softQ) {
+      this.highQueueSince = 0;
+    } else if (this.highQueueSince === 0) {
+      this.highQueueSince = nowMs;
+    }
+    if (!isKeyframe && (qSize >= hardQ || (qSize >= softQ && this.highQueueSince > 0 && nowMs - this.highQueueSince >= sustainMs))) {
       this.awaitingKeyframe = true;
-      const now = performance.now();
-      if (now - this.lastNeedKeyAt > 4500) {
-        this.lastNeedKeyAt = now;
+      this.highQueueSince = 0;
+      if (nowMs - this.lastNeedKeyAt > 4500) {
+        this.lastNeedKeyAt = nowMs;
         this.onNeedKeyframe?.();
       }
       return;
@@ -359,6 +376,7 @@ export class WebCodecsH264Decoder {
     this.chunksSinceOutput = 0;
     this.firstInputSinceOutputAt = 0;
     this.silentStallCount = 0;
+    this.highQueueSince = 0;
     this.preferSoftware = false;
     this.consecutiveErrors = 0;
     this.fallbackTriggered = false;

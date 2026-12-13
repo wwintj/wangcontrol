@@ -193,14 +193,14 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 		args = append(args, "-header_spacing", strconv.Itoa(hdrSpacing))
 	}
 	if isAMF {
-		// Cap single Access Unit (IDR) size in bits (~100ms of bitrate, clamped [50KB, 300KB]) so
-		// AMD AMF never blasts 300-600KB keyframe spikes into Wi-Fi/WAN TCP queues.
-		maxAUBits := bitrate * 100
-		if maxAUBits < 400_000 {
-			maxAUBits = 400_000
+		// Cap single Access Unit (IDR) size in bits (~70ms of bitrate, clamped [45KB, 200KB]) so
+		// AMD AMF keyframes stay crisp yet never trigger 25-frame Wi-Fi/WAN burst queues on 4K 120Hz or 2K 60Hz.
+		maxAUBits := bitrate * 70
+		if maxAUBits < 360_000 {
+			maxAUBits = 360_000
 		}
-		if maxAUBits > 2_400_000 {
-			maxAUBits = 2_400_000
+		if maxAUBits > 1_600_000 {
+			maxAUBits = 1_600_000
 		}
 		args = append(args,
 			"-force_key_frames", "expr:gte(t,n_forced*2+2)",

@@ -203,6 +203,7 @@ export class RelaySubscriber {
   private lastActivityAt = 0;
   private rttMs: number | undefined = undefined;
   private stopped = false;
+  private failCount = 0;
 
   constructor(
     private relayUrl: string,
@@ -214,6 +215,7 @@ export class RelaySubscriber {
 
   public start(): void {
     this.stopped = false;
+    this.failCount = 0;
     this.connect();
   }
 
@@ -248,6 +250,7 @@ export class RelaySubscriber {
     if (!ws && this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+      this.failCount = 0;
       this.connect();
     }
   }
@@ -277,6 +280,13 @@ export class RelaySubscriber {
     } catch {
       // ignore
     }
+  }
+
+  private nextBackoffMs(): number {
+    const steps = [3000, 6000, 12000, 24000, 45000, 60000];
+    const idx = Math.min(this.failCount, steps.length - 1);
+    this.failCount = Math.min(this.failCount + 1, steps.length);
+    return steps[idx];
   }
 
   private scheduleReconnect(delayMs: number, statusText: string): void {
@@ -318,7 +328,7 @@ export class RelaySubscriber {
         this.clearTimers();
         this.detachSocket(ws);
         this.ws = null;
-        this.scheduleReconnect(3000, '中转连接超时，自动重连中...');
+        this.scheduleReconnect(this.nextBackoffMs(), '中转连接超时，自动重连中...');
       }, RELAY_CONNECT_TIMEOUT_MS);
 
       ws.onopen = () => {
@@ -327,6 +337,7 @@ export class RelaySubscriber {
           clearTimeout(this.connectTimer);
           this.connectTimer = null;
         }
+        this.failCount = 0;
         this.lastActivityAt = Date.now();
         this.rttMs = undefined;
         this.onStatus(true, '中转 VPS 已连接', undefined);
@@ -391,7 +402,7 @@ export class RelaySubscriber {
         if (this.ws !== ws) return;
         this.clearTimers();
         this.ws = null;
-        this.scheduleReconnect(3000, '中转 VPS 断开，自动重连中...');
+        this.scheduleReconnect(this.nextBackoffMs(), '中转 VPS 断开，自动重连中...');
       };
 
       ws.onerror = () => {
