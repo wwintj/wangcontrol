@@ -95,14 +95,14 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 	isAMF := enc == "h264_amf" || enc == "hevc_amf"
 	useAMFCap := isAMF && hasAMFCapture && !opts.DisableAMFCapture
 
-	// Tight anti-burst VBV leaky bucket (200ms window, capped at 3500k = ~437 KB) prevents
-	// 1-second IDR keyframes from dumping megabyte bursts into Wi-Fi AP TX queues!
-	bufSize := bitrate / 5
-	if bufSize < 800 {
-		bufSize = 800
+	// Balanced anti-burst VBV leaky bucket (250ms window, clamped [1000k, 4500k]) keeps IDR
+	// keyframes smooth without starving VBV into AMD/NVENC rate-control frame skipping.
+	bufSize := bitrate / 4
+	if bufSize < 1000 {
+		bufSize = 1000
 	}
-	if bufSize > 3500 {
-		bufSize = 3500
+	if bufSize > 4500 {
+		bufSize = 4500
 	}
 	if bufSize > bitrate {
 		bufSize = bitrate
@@ -161,8 +161,8 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 	gopFrames := fps
 	if isAMF {
 		// Under -usage ultralowlatency, AMD AMF turns regular -g keyframes into non-IDR NAL_1 frames;
-		// using -force_key_frames every 1s with -forced_idr 1 guarantees exact 1s true IDR (NAL_5) cadence
-		// while setting -g to 2*fps avoids double-keyframe bursts!
+		// using expr:gte(t,n_forced*2+2) skips t=0 (eliminating the back-to-back f#0+f#1 double-IDR
+		// startup burst) and produces a clean 2s periodic true IDR cadence alongside -max_au_size.
 		gopFrames = fps * 2
 	}
 
@@ -183,13 +183,29 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
 	if enc == "h264_nvenc" || enc == "h264_amf" {
-		args = append(args, "-level:v", "5.2")
+		args = append(args, "-level:v", SelectH264Level(outW, outH, fps))
 	}
 	if enc == "h264_amf" {
-		args = append(args, "-header_spacing", strconv.Itoa(fps))
+		hdrSpacing := gopFrames
+		if hdrSpacing > 1000 {
+			hdrSpacing = 1000
+		}
+		args = append(args, "-header_spacing", strconv.Itoa(hdrSpacing))
 	}
 	if isAMF {
-		args = append(args, "-force_key_frames", "expr:gte(t,n_forced*1)")
+		// Cap single Access Unit (IDR) size in bits (~100ms of bitrate, clamped [50KB, 300KB]) so
+		// AMD AMF never blasts 300-600KB keyframe spikes into Wi-Fi/WAN TCP queues.
+		maxAUBits := bitrate * 100
+		if maxAUBits < 400_000 {
+			maxAUBits = 400_000
+		}
+		if maxAUBits > 2_400_000 {
+			maxAUBits = 2_400_000
+		}
+		args = append(args,
+			"-force_key_frames", "expr:gte(t,n_forced*2+2)",
+			"-max_au_size", strconv.Itoa(maxAUBits),
+		)
 	}
 	args = append(args, encoderExtraArgs(enc)...)
 	outFmt := "h264"

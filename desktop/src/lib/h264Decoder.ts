@@ -292,14 +292,14 @@ export class WebCodecsH264Decoder {
       }
       return;
     }
-    // Backpressure guard: allow hardware decoders (e.g. Apple Silicon VideoToolbox) to absorb
-    // a 150ms Wi-Fi AWDL burst at 120fps (~18 frames arriving together) without dropping the
-    // entire remaining 1-second GOP; keep a tighter 10-frame guard for software fallback.
-    const maxDecodeQueue = this.preferSoftware ? 10 : 22;
+    // Backpressure guard: allow hardware decoders (Apple VideoToolbox / Windows D3D11VA) to absorb
+    // Wi-Fi AWDL or WAN Direct burst arrivals without dropping the entire 2-second GOP (0fps!),
+    // while keeping a tighter 12-frame guard for software fallback.
+    const maxDecodeQueue = this.preferSoftware ? 12 : 28;
     if (!isKeyframe && this.decoder.decodeQueueSize >= maxDecodeQueue) {
       this.awaitingKeyframe = true;
       const now = performance.now();
-      if (now - this.lastNeedKeyAt > 3000) {
+      if (now - this.lastNeedKeyAt > 4500) {
         this.lastNeedKeyAt = now;
         this.onNeedKeyframe?.();
       }

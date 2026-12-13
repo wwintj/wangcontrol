@@ -137,6 +137,15 @@ func (b *LocalBackend) runDirectVideoOnce(
 
 	firstTimer := time.NewTimer(2500 * time.Millisecond)
 	defer firstTimer.Stop()
+	const midStreamStallTimeout = 6 * time.Second
+	stallTimer := time.NewTimer(midStreamStallTimeout)
+	if !stallTimer.Stop() {
+		select {
+		case <-stallTimer.C:
+		default:
+		}
+	}
+	defer stallTimer.Stop()
 
 	for {
 		if !gotFirst {
@@ -156,6 +165,7 @@ func (b *LocalBackend) runDirectVideoOnce(
 					return false, usedAMF, fmt.Errorf("direct video exited before first frame")
 				}
 				gotFirst = true
+				stallTimer.Reset(midStreamStallTimeout)
 				if len(unit.Data) > 0 {
 					if err := onPacket(&VideoPacket{
 						Width:    uint16(stream.Width()),
@@ -175,10 +185,22 @@ func (b *LocalBackend) runDirectVideoOnce(
 		select {
 		case <-ctx.Done():
 			return true, usedAMF, ctx.Err()
+		case <-stallTimer.C:
+			if tail := stream.StderrTail(); tail != "" {
+				return true, usedAMF, fmt.Errorf("direct video mid-stream stall (6s without frames): %s", tail)
+			}
+			return true, usedAMF, fmt.Errorf("direct video mid-stream stall (6s without frames)")
 		case unit, ok := <-stream.Frames():
 			if !ok {
 				return true, usedAMF, fmt.Errorf("direct video stream ended")
 			}
+			if !stallTimer.Stop() {
+				select {
+				case <-stallTimer.C:
+				default:
+				}
+			}
+			stallTimer.Reset(midStreamStallTimeout)
 			if len(unit.Data) == 0 {
 				continue
 			}

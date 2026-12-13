@@ -408,3 +408,23 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 		t.Fatalf("tailBuffer = %q, want %q", got, "rld12345")
 	}
 }
+
+func TestSelectH264Level(t *testing.T) {
+	cases := []struct {
+		w, h, fps int
+		want      string
+	}{
+		{1920, 1080, 60, "4.2"},
+		{1600, 1200, 60, "4.2"},
+		{1920, 1200, 60, "5.1"},
+		{2560, 1440, 60, "5.1"},
+		{3840, 2160, 30, "5.1"},
+		{2560, 1440, 120, "5.2"},
+		{3840, 2160, 60, "5.2"},
+	}
+	for _, tc := range cases {
+		if got := SelectH264Level(tc.w, tc.h, tc.fps); got != tc.want {
+			t.Fatalf("SelectH264Level(%d,%d,%d) = %q, want %q", tc.w, tc.h, tc.fps, got, tc.want)
+		}
+	}
+}

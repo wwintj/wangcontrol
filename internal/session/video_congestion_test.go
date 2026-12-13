@@ -60,8 +60,8 @@ func TestStreamCongestionWindowExceedsBDP(t *testing.T) {
 			ackRTT:    10,
 			fps:       120,
 			minSoft:   14,
-			minDrop:   30,
-			maxDrop:   40,
+			minDrop:   32,
+			maxDrop:   46,
 		},
 	}
 

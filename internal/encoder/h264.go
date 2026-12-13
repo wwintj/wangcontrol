@@ -355,6 +355,30 @@ func ClampH264Level52FPS(width, height, fps int) int {
 	return fps
 }
 
+// SelectH264Level chooses the minimum ITU-T H.264 Table A-1 level (4.2 / 5.1 / 5.2) that fits
+// the output dimensions and framerate, avoiding unnecessary Level 5.2 headers on 1080p/2K streams
+// so older laptop iGPU D3D11VA hardware decoders never fall back to CPU software decoding.
+func SelectH264Level(width, height, fps int) string {
+	if width <= 0 || height <= 0 {
+		return "5.2"
+	}
+	if fps <= 0 {
+		fps = 60
+	}
+	mbW := (width + 15) / 16
+	mbH := (height + 15) / 16
+	mbsPerFrame := mbW * mbH
+	mbsPerSec := mbsPerFrame * fps
+	switch {
+	case mbsPerFrame <= 8704 && mbsPerSec <= 522240:
+		return "4.2" // up to 1920x1080 @ 60fps (avc1.64002A)
+	case mbsPerFrame <= 36864 && mbsPerSec <= 983040:
+		return "5.1" // up to 2560x1440 @ 60fps or 4K @ 30fps (avc1.640033)
+	default:
+		return "5.2" // 4K @ 60fps or 1440p @ 120fps (avc1.640034)
+	}
+}
+
 // encoderExtraArgs returns vendor-specific ultra-low-latency H.264/HEVC encoder flags shared by
 // ProbeH264/ProbeHEVC self-tests, NewH264Stream, and zero-copy DirectVideoStream.
 func encoderExtraArgs(enc string) []string {
@@ -389,8 +413,9 @@ func encoderExtraArgs(enc string) []string {
 	case "h264_amf":
 		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700):
 		// - profile high avoids invalid Main+constraint_set5 (avc1.4D0434) rejected by WebCodecs/VideoToolbox
-		// - preanalysis 0 + forced_idr 1 + force_key_frames ensures true NAL_5 IDR every 1s under ultralowlatency
+		// - preanalysis 0 + forced_idr 1 + force_key_frames ensures clean periodic true NAL_5 IDRs
 		// - async_depth 1 disables AMD's default 16-frame buffering lag
+		// - frame_skipping 0 + filler_data 0 prevent rate-control 0fps frame drops after IDR spikes & filler waste
 		return []string{
 			"-profile:v", "high",
 			"-usage", "ultralowlatency",
@@ -401,6 +426,8 @@ func encoderExtraArgs(enc string) []string {
 			"-preanalysis", "0",
 			"-async_depth", "1",
 			"-forced_idr", "1",
+			"-frame_skipping", "0",
+			"-filler_data", "0",
 			"-aud", "1",
 		}
 	case "hevc_amf":
@@ -416,6 +443,8 @@ func encoderExtraArgs(enc string) []string {
 			"-preanalysis", "0",
 			"-async_depth", "1",
 			"-forced_idr", "1",
+			"-skip_frame", "0",
+			"-filler_data", "0",
 			"-aud", "1",
 		}
 	case "h264_qsv", "hevc_qsv":
@@ -555,10 +584,14 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
 	if enc == "h264_nvenc" || enc == "h264_amf" {
-		args = append(args, "-level:v", "5.2")
+		args = append(args, "-level:v", SelectH264Level(width, height, fps))
 	}
 	if enc == "h264_amf" {
-		args = append(args, "-header_spacing", strconv.Itoa(fps), "-force_key_frames", "expr:gte(t,n_forced*1)")
+		hdrSpacing := fps * 2
+		if hdrSpacing > 1000 {
+			hdrSpacing = 1000
+		}
+		args = append(args, "-header_spacing", strconv.Itoa(hdrSpacing), "-force_key_frames", "expr:gte(t,n_forced*2+2)")
 	}
 
 	args = append(args, encoderExtraArgs(enc)...)
@@ -866,7 +899,9 @@ func readAnnexBLoop(stdout io.ReadCloser, outCh chan H264Unit, closeCh chan stru
 		}
 	}
 
-	const idleFlushDur = 3 * time.Millisecond
+	// 10ms idle flush preserves sub-frame latency on 60Hz (16.7ms) and static frames while giving
+	// >3x safety margin against Windows 4KB pipe preemption mid-IDR (preventing truncated keyframes).
+	const idleFlushDur = 10 * time.Millisecond
 	idleTimer := time.NewTimer(idleFlushDur)
 	if !idleTimer.Stop() {
 		select {
