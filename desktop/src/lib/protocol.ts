@@ -261,6 +261,9 @@ export interface SysNetInterface {
   rx_bytes_rate: number;
   tx_bytes_rate: number;
   ips?: string[];
+  medium?: string;
+  link_mbps?: number;
+  virtual?: boolean;
 }
 
 export interface SysDiskMount {
@@ -271,6 +274,33 @@ export interface SysDiskMount {
   used_bytes: number;
   avail_bytes: number;
   used_pct: number;
+  virtual?: boolean;
+}
+
+export interface SysCPUBreakdown {
+  user: number;
+  system: number;
+  nice: number;
+  idle: number;
+  iowait: number;
+  irq: number;
+  softirq: number;
+  steal: number;
+}
+
+export interface SysDiskIO {
+  read_bytes_rate: number;
+  write_bytes_rate: number;
+  read_bytes?: number;
+  write_bytes?: number;
+}
+
+export interface SysTCPStats {
+  established: number;
+  time_wait: number;
+  listen: number;
+  other: number;
+  total: number;
 }
 
 export interface SysProcess {
@@ -373,7 +403,10 @@ export interface SysStats {
   arch: string;
   cpu_model: string;
   cpu_cores: number;
+  cpu_mhz?: number;
+  cpu_cache?: string;
   cpu_pct: number;
+  cpu_breakdown?: SysCPUBreakdown;
   load1: number;
   load5: number;
   load15: number;
@@ -389,6 +422,8 @@ export interface SysStats {
   primary_ips?: string[];
   net_interfaces?: SysNetInterface[];
   disks?: SysDiskMount[];
+  disk_io?: SysDiskIO;
+  tcp?: SysTCPStats;
   processes?: SysProcess[];
   traffic?: SysTrafficStats;
   sampled_at: number;

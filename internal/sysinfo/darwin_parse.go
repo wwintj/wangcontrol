@@ -3,6 +3,8 @@ package sysinfo
 import (
 	"strconv"
 	"strings"
+
+	"github.com/wangcontrol/wangcontrol/pkg/protocol"
 )
 
 // parseDarwinSwVers parses `sw_vers` output into a clean OS display string like "macOS 15.3.1".
@@ -177,32 +179,62 @@ func parseDarwinNetstatIBN(content string) []netRawCounters {
 	return out
 }
 
-// parseDarwinTopCPU extracts total CPU utilization percentage (100 - idle%) from `top -l 1 -n 0`.
-func parseDarwinTopCPU(content string) (float64, bool) {
+// parseDarwinTopCPUBreakdown extracts user/sys/idle percentages from `top -l 1 -n 0`.
+func parseDarwinTopCPUBreakdown(content string) (used float64, breakdown *protocol.SysCPUBreakdown, ok bool) {
 	for _, raw := range strings.Split(content, "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(raw), "CPU usage:") {
 			continue
 		}
 		// Example: "CPU usage: 8.12% user, 6.45% sys, 85.43% idle"
+		var u, s, idle float64
+		var hasIdle bool
 		for _, part := range strings.Split(raw, ",") {
 			p := strings.TrimSpace(part)
-			if strings.HasSuffix(p, "idle") {
-				numStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(p, "idle"), "%"))
-				numStr = strings.TrimSuffix(strings.TrimSpace(numStr), "%")
-				if idle, err := strconv.ParseFloat(numStr, 64); err == nil {
-					used := 100.0 - idle
-					if used < 0 {
-						used = 0
-					}
-					if used > 100 {
-						used = 100
-					}
-					return used, true
+			if idx := strings.Index(p, ":"); idx >= 0 {
+				p = strings.TrimSpace(p[idx+1:])
+			}
+			parsePct := func(suffix string) (float64, bool) {
+				if !strings.HasSuffix(p, suffix) {
+					return 0, false
 				}
+				numStr := strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(p, suffix)), "%")
+				v, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
+				if err != nil {
+					return 0, false
+				}
+				return float64(int(v*10+0.5)) / 10.0, true
+			}
+			if v, matched := parsePct("user"); matched {
+				u = v
+			} else if v, matched := parsePct("sys"); matched {
+				s = v
+			} else if v, matched := parsePct("idle"); matched {
+				idle = v
+				hasIdle = true
 			}
 		}
+		if hasIdle {
+			used = 100.0 - idle
+			if used < 0 {
+				used = 0
+			}
+			if used > 100 {
+				used = 100
+			}
+			return used, &protocol.SysCPUBreakdown{
+				User:   u,
+				System: s,
+				Idle:   idle,
+			}, true
+		}
 	}
-	return 0, false
+	return 0, nil, false
+}
+
+// parseDarwinTopCPU extracts total CPU utilization percentage (100 - idle%) from `top -l 1 -n 0`.
+func parseDarwinTopCPU(content string) (float64, bool) {
+	used, _, ok := parseDarwinTopCPUBreakdown(content)
+	return used, ok
 }
 
 // parseDarwinLoadAvg parses `sysctl -n vm.loadavg` -> "{ 1.42 1.88 1.71 }".

@@ -357,6 +357,7 @@ type SysNetInterface struct {
 	IPs         []string `json:"ips,omitempty"`
 	Medium      string   `json:"medium,omitempty"`    // "ethernet" | "wifi"
 	LinkMbps    int      `json:"link_mbps,omitempty"` // link speed in Mbps if known
+	Virtual     bool     `json:"virtual,omitempty"`   // true for loopback / veth / container bridges
 }
 
 type SysDiskMount struct {
@@ -367,6 +368,33 @@ type SysDiskMount struct {
 	UsedBytes  uint64  `json:"used_bytes"`
 	AvailBytes uint64  `json:"avail_bytes"`
 	UsedPct    float64 `json:"used_pct"`
+	Virtual    bool    `json:"virtual,omitempty"` // true for tmpfs / devtmpfs / overlay virtual mounts
+}
+
+type SysCPUBreakdown struct {
+	User    float64 `json:"user"`
+	System  float64 `json:"system"`
+	Nice    float64 `json:"nice"`
+	Idle    float64 `json:"idle"`
+	IOWait  float64 `json:"iowait"`
+	IRQ     float64 `json:"irq"`
+	SoftIRQ float64 `json:"softirq"`
+	Steal   float64 `json:"steal"`
+}
+
+type SysDiskIO struct {
+	ReadBytesRate  float64 `json:"read_bytes_rate"`
+	WriteBytesRate float64 `json:"write_bytes_rate"`
+	ReadBytes      uint64  `json:"read_bytes,omitempty"`
+	WriteBytes     uint64  `json:"write_bytes,omitempty"`
+}
+
+type SysTCPStats struct {
+	Established int `json:"established"`
+	TimeWait    int `json:"time_wait"`
+	Listen      int `json:"listen"`
+	Other       int `json:"other"`
+	Total       int `json:"total"`
 }
 
 type SysProcess struct {
@@ -467,7 +495,10 @@ type SysStats struct {
 	Arch          string            `json:"arch"`
 	CPUModel      string            `json:"cpu_model"`
 	CPUCores      int               `json:"cpu_cores"`
+	CPUMHz        float64           `json:"cpu_mhz,omitempty"`
+	CPUCache      string            `json:"cpu_cache,omitempty"`
 	CPUPct        float64           `json:"cpu_pct"`
+	CPUBreakdown  *SysCPUBreakdown  `json:"cpu_breakdown,omitempty"`
 	Load1         float64           `json:"load1"`
 	Load5         float64           `json:"load5"`
 	Load15        float64           `json:"load15"`
@@ -483,6 +514,8 @@ type SysStats struct {
 	PrimaryIPs    []string          `json:"primary_ips,omitempty"`
 	NetInterfaces []SysNetInterface `json:"net_interfaces,omitempty"`
 	Disks         []SysDiskMount    `json:"disks,omitempty"`
+	DiskIO        *SysDiskIO        `json:"disk_io,omitempty"`
+	TCP           *SysTCPStats      `json:"tcp,omitempty"`
 	Processes     []SysProcess      `json:"processes,omitempty"`
 	Traffic       *SysTrafficStats  `json:"traffic,omitempty"`
 	SampledAt     int64             `json:"sampled_at"`

@@ -343,8 +343,9 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 	c.ensureStaticLocked()
 	now := time.Now()
 
-	// 1. CPU %
+	// 1. CPU % & breakdown
 	var cpuPct float64
+	var cpuBreakdown *protocol.SysCPUBreakdown
 	if idle, kernel, user, ok := readWinCPU(); ok {
 		if !c.hasPrevCPU {
 			c.prevIdle, c.prevKernel, c.prevUser = idle, kernel, user
@@ -370,6 +371,15 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 				busy = 100
 			}
 			cpuPct = round1Win(busy)
+			sysTicks := uint64(0)
+			if dKernel >= dIdle {
+				sysTicks = dKernel - dIdle
+			}
+			cpuBreakdown = &protocol.SysCPUBreakdown{
+				User:   round1Win(float64(dUser) / float64(total) * 100.0),
+				System: round1Win(float64(sysTicks) / float64(total) * 100.0),
+				Idle:   round1Win(float64(dIdle) / float64(total) * 100.0),
+			}
 		}
 		c.prevIdle, c.prevKernel, c.prevUser = idle, kernel, user
 	}
@@ -457,6 +467,7 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 		Arch:          runtime.GOARCH,
 		CPUCores:      runtime.NumCPU(),
 		CPUPct:        cpuPct,
+		CPUBreakdown:  cpuBreakdown,
 		UptimeSec:     uptimeSec,
 		MemTotal:      memTotal,
 		MemUsed:       memUsed,

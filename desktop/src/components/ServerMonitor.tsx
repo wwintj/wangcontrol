@@ -72,6 +72,12 @@ function formatRateShort(bps: number): string {
   return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
 }
 
+function formatCpuFreq(mhz?: number): string {
+  if (!mhz || !Number.isFinite(mhz) || mhz <= 0) return '';
+  if (mhz >= 1000) return `${(mhz / 1000).toFixed(2)} GHz`;
+  return `${Math.round(mhz)} MHz`;
+}
+
 function formatUptime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '--';
   const days = Math.floor(sec / 86400);
@@ -109,6 +115,8 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [unsupported, setUnsupported] = useState(false);
   const [selectedNic, setSelectedNic] = useState<string>('');
+  const [showVirtualNics, setShowVirtualNics] = useState(false);
+  const [showVirtualDisks, setShowVirtualDisks] = useState(false);
   const [procSort, setProcSort] = useState<'cpu' | 'mem'>('cpu');
   const [copiedIP, setCopiedIP] = useState(false);
   const [netHistoryByNic, setNetHistoryByNic] = useState<Record<string, NetPoint[]>>({});
@@ -143,7 +151,8 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
           if (s.net_interfaces && s.net_interfaces.length > 0) {
             setSelectedNic((cur) => {
               if (cur && s.net_interfaces!.some((n) => n.name === cur)) return cur;
-              return s.net_interfaces![0].name;
+              const preferred = s.net_interfaces!.find((n) => !n.virtual);
+              return preferred ? preferred.name : s.net_interfaces![0].name;
             });
             setNetHistoryByNic((prev) => {
               const next: Record<string, NetPoint[]> = { ...prev };
@@ -204,11 +213,39 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
     };
   }, [deviceId, visible]);
 
+  const { realNics, virtualNicCount, visibleNics, selectNicOptions } = useMemo(() => {
+    const all = stats?.net_interfaces || [];
+    const real = all.filter((n) => !n.virtual);
+    const vCount = all.length - real.length;
+    const vis = showVirtualNics || real.length === 0 ? all : real;
+    const sel =
+      selectedNic && !vis.some((n) => n.name === selectedNic)
+        ? [...vis, ...all.filter((n) => n.name === selectedNic)]
+        : vis;
+    return { realNics: real, virtualNicCount: vCount, visibleNics: vis, selectNicOptions: sel };
+  }, [stats, showVirtualNics, selectedNic]);
+
   const activeNic = useMemo(() => {
     const list = stats?.net_interfaces || [];
     if (list.length === 0) return null;
-    return list.find((n) => n.name === selectedNic) || list[0];
-  }, [stats, selectedNic]);
+    return list.find((n) => n.name === selectedNic) || realNics[0] || list[0];
+  }, [stats, selectedNic, realNics]);
+
+  const { virtualDiskCount, visibleDisks } = useMemo(() => {
+    const all = stats?.disks || [];
+    const real = all.filter((d) => !d.virtual);
+    const vCount = all.length - real.length;
+    const vis = showVirtualDisks || real.length === 0 ? all : real;
+    return { virtualDiskCount: vCount, visibleDisks: vis };
+  }, [stats, showVirtualDisks]);
+
+  const memAvail = stats
+    ? stats.mem_avail > 0
+      ? stats.mem_avail
+      : Math.max(0, stats.mem_total - stats.mem_used)
+    : 0;
+  const swapAvail =
+    stats && stats.swap_total > 0 ? Math.max(0, stats.swap_total - stats.swap_used) : 0;
 
   const activeNetSeries = useMemo(() => {
     if (!activeNic) return [];
@@ -280,8 +317,8 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
       const matched = list.find((n) => n.name === traffic.interface);
       if (matched) return matched;
     }
-    return activeNic || list[0];
-  }, [stats, traffic, activeNic]);
+    return realNics[0] || activeNic || list[0];
+  }, [stats, traffic, realNics, activeNic]);
 
   const handleCopyIP = async () => {
     if (!displayIP) return;
@@ -390,9 +427,34 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                 <Cpu size={12} />
                 CPU 型号
               </span>
-              <span className="srv-spec-val" title={stats?.cpu_model || ''}>
-                {stats ? `${stats.cpu_model || '--'} · ${stats.cpu_cores || 1} vCPU` : '读取中...'}
+              <span
+                className="srv-spec-val"
+                title={
+                  stats
+                    ? [
+                        stats.cpu_model || '--',
+                        `${stats.cpu_cores || 1} vCPU`,
+                        stats.cpu_mhz ? `${stats.cpu_mhz.toFixed(1)} MHz` : '',
+                        stats.cpu_cache ? `缓存 ${stats.cpu_cache}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : ''
+                }
+              >
+                {stats ? stats.cpu_model || '--' : '读取中...'}
               </span>
+              {stats && (
+                <span className="srv-spec-sub srv-num">
+                  {[
+                    `${stats.cpu_cores || 1} vCPU`,
+                    formatCpuFreq(stats.cpu_mhz),
+                    stats.cpu_cache ? `缓存 ${stats.cpu_cache}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )}
             </div>
             <div className="srv-spec-cell">
               <span className="srv-spec-label">
@@ -406,6 +468,12 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                     }`
                   : '读取中...'}
               </span>
+              {stats && (
+                <span className="srv-spec-sub srv-num">
+                  内存剩 {formatBytesShort(memAvail)}
+                  {stats.swap_total > 0 ? ` · Swap 剩 ${formatBytesShort(swapAvail)}` : ''}
+                </span>
+              )}
             </div>
             <div className="srv-spec-cell">
               <span className="srv-spec-label">
@@ -447,63 +515,106 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                 <span className="srv-card-sub">每 2 秒刷新</span>
               </div>
               <div className="srv-meters">
-                <div className="srv-meter-row">
-                  <span className="srv-meter-label">CPU</span>
-                  <div className="srv-meter-track">
-                    <div
-                      className={`srv-meter-fill ${meterTone(stats?.cpu_pct || 0)}`}
-                      style={{ width: `${Math.min(100, Math.max(0, stats?.cpu_pct || 0))}%` }}
-                    />
+                <div className="srv-meter-block">
+                  <div className="srv-meter-row">
+                    <span className="srv-meter-label">CPU</span>
+                    <div className="srv-meter-track">
+                      <div
+                        className={`srv-meter-fill ${meterTone(stats?.cpu_pct || 0)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, stats?.cpu_pct || 0))}%` }}
+                      />
+                    </div>
+                    <span className="srv-meter-pct srv-num">
+                      {stats ? `${stats.cpu_pct.toFixed(1)}%` : '--%'}
+                    </span>
                   </div>
-                  <span className="srv-meter-val srv-num">
-                    {stats ? `${stats.cpu_pct.toFixed(1)}%` : '--%'}
-                  </span>
+                  {stats?.cpu_breakdown && (() => {
+                    const bd = stats.cpu_breakdown;
+                    const ioTone = bd.iowait >= 25 ? 'crit' : bd.iowait >= 10 ? 'warn' : '';
+                    const stTone = bd.steal >= 15 ? 'crit' : bd.steal >= 5 ? 'warn' : '';
+                    return (
+                      <div className="srv-cpu-breakdown srv-num">
+                        <div className="srv-cpu-bd-item" title="用户态 CPU 占比 (user)">
+                          <span className="k">用户</span>
+                          <span className="v">{bd.user.toFixed(1)}%</span>
+                        </div>
+                        <div className="srv-cpu-bd-item" title="内核系统态 CPU 占比 (system)">
+                          <span className="k">系统</span>
+                          <span className="v">{bd.system.toFixed(1)}%</span>
+                        </div>
+                        <div className={`srv-cpu-bd-item ${ioTone}`} title="磁盘 / IO 等待占比 (iowait)，偏高说明磁盘 IO 瓶颈">
+                          <span className="k">IO 等待</span>
+                          <span className="v">{bd.iowait.toFixed(1)}%</span>
+                        </div>
+                        <div className={`srv-cpu-bd-item ${stTone}`} title="宿主机虚拟化抢占占比 (steal)，偏高说明母鸡超售">
+                          <span className="k">抢占</span>
+                          <span className="v">{bd.steal.toFixed(1)}%</span>
+                        </div>
+                        <div className="srv-cpu-bd-item idle" title="空闲 CPU 占比 (idle)">
+                          <span className="k">空闲</span>
+                          <span className="v">{bd.idle.toFixed(1)}%</span>
+                        </div>
+                        <div className="srv-cpu-bd-item" title="低优先级进程占比 (nice)">
+                          <span className="k">Nice</span>
+                          <span className="v">{bd.nice.toFixed(1)}%</span>
+                        </div>
+                        <div className="srv-cpu-bd-item" title="硬件中断占比 (irq)">
+                          <span className="k">硬中断</span>
+                          <span className="v">{bd.irq.toFixed(1)}%</span>
+                        </div>
+                        <div className="srv-cpu-bd-item" title="软件中断占比 (softirq)">
+                          <span className="k">软中断</span>
+                          <span className="v">{bd.softirq.toFixed(1)}%</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                <div className="srv-meter-row">
-                  <span className="srv-meter-label">内存</span>
-                  <div className="srv-meter-track">
-                    <div
-                      className={`srv-meter-fill ${meterTone(stats?.mem_pct || 0)}`}
-                      style={{ width: `${Math.min(100, Math.max(0, stats?.mem_pct || 0))}%` }}
-                    />
+                <div className="srv-meter-block">
+                  <div className="srv-meter-row">
+                    <span className="srv-meter-label">内存</span>
+                    <div className="srv-meter-track">
+                      <div
+                        className={`srv-meter-fill ${meterTone(stats?.mem_pct || 0)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, stats?.mem_pct || 0))}%` }}
+                      />
+                    </div>
+                    <span className="srv-meter-pct srv-num">
+                      {stats ? `${stats.mem_pct.toFixed(1)}%` : '--%'}
+                    </span>
                   </div>
-                  <span
-                    className="srv-meter-val srv-num"
-                    title={
-                      stats
-                        ? `${stats.mem_pct.toFixed(1)}% · ${formatBytesShort(stats.mem_used)} / ${formatBytesShort(stats.mem_total)}`
-                        : undefined
-                    }
-                  >
-                    {stats
-                      ? `${stats.mem_pct.toFixed(1)}% · ${formatBytesShort(stats.mem_used)}/${formatBytesShort(stats.mem_total)}`
-                      : '--'}
-                  </span>
+                  {stats && (
+                    <div className="srv-meter-detail srv-num">
+                      <span>
+                        已用 {formatBytesShort(stats.mem_used)} / 共 {formatBytesShort(stats.mem_total)}
+                      </span>
+                      <span className="srv-meter-free">剩余 {formatBytesShort(memAvail)}</span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="srv-meter-row">
-                  <span className="srv-meter-label">交换</span>
-                  <div className="srv-meter-track">
-                    <div
-                      className={`srv-meter-fill ${meterTone(stats?.swap_pct || 0)}`}
-                      style={{ width: `${Math.min(100, Math.max(0, stats?.swap_pct || 0))}%` }}
-                    />
+                <div className="srv-meter-block">
+                  <div className="srv-meter-row">
+                    <span className="srv-meter-label">交换</span>
+                    <div className="srv-meter-track">
+                      <div
+                        className={`srv-meter-fill ${meterTone(stats?.swap_pct || 0)}`}
+                        style={{ width: `${Math.min(100, Math.max(0, stats?.swap_pct || 0))}%` }}
+                      />
+                    </div>
+                    <span className="srv-meter-pct srv-num">
+                      {stats ? (stats.swap_total > 0 ? `${stats.swap_pct.toFixed(1)}%` : '未启用') : '--%'}
+                    </span>
                   </div>
-                  <span
-                    className="srv-meter-val srv-num"
-                    title={
-                      stats && stats.swap_total > 0
-                        ? `${stats.swap_pct.toFixed(1)}% · ${formatBytesShort(stats.swap_used)} / ${formatBytesShort(stats.swap_total)}`
-                        : undefined
-                    }
-                  >
-                    {stats
-                      ? stats.swap_total > 0
-                        ? `${stats.swap_pct.toFixed(1)}% · ${formatBytesShort(stats.swap_used)}/${formatBytesShort(stats.swap_total)}`
-                        : '未启用'
-                      : '--'}
-                  </span>
+                  {stats && stats.swap_total > 0 && (
+                    <div className="srv-meter-detail srv-num">
+                      <span>
+                        已用 {formatBytesShort(stats.swap_used)} / 共 {formatBytesShort(stats.swap_total)}
+                      </span>
+                      <span className="srv-meter-free">剩余 {formatBytesShort(swapAvail)}</span>
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
@@ -521,14 +632,14 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                     {formatRateShort(activeNic?.rx_bytes_rate || 0)}
                   </span>
                 </div>
-                {stats?.net_interfaces && stats.net_interfaces.length > 0 && (
+                {selectNicOptions.length > 0 && (
                   <select
                     className="select-sm srv-nic-select"
                     value={activeNic?.name || ''}
                     onChange={(e) => setSelectedNic(e.target.value)}
                     title="切换监控网卡"
                   >
-                    {stats.net_interfaces.map((n) => (
+                    {selectNicOptions.map((n) => (
                       <option key={n.name} value={n.name}>
                         {n.name}
                       </option>
@@ -587,6 +698,103 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                     累计 ↑ {formatBytesShort(activeNic.tx_bytes)} · ↓ {formatBytesShort(activeNic.rx_bytes)}
                   </span>
                   {activeNic.ips && activeNic.ips[0] && <span>{activeNic.ips[0]}</span>}
+                </div>
+              )}
+
+              {stats?.tcp && (
+                <div className="srv-tcp-strip srv-num">
+                  <div className="srv-tcp-cell ok" title="ESTABLISHED 当前已建立的活跃 TCP 连接">
+                    <span className="k">TCP 活跃</span>
+                    <span className="v">{stats.tcp.established}</span>
+                  </div>
+                  <div
+                    className={`srv-tcp-cell ${
+                      stats.tcp.time_wait >= 2000 ? 'crit' : stats.tcp.time_wait >= 500 ? 'warn' : ''
+                    }`}
+                    title="TIME_WAIT 等待回收的 TCP 连接"
+                  >
+                    <span className="k">TIME_WAIT</span>
+                    <span className="v">{stats.tcp.time_wait}</span>
+                  </div>
+                  <div className="srv-tcp-cell" title="LISTEN 正在监听的 TCP 端口">
+                    <span className="k">监听</span>
+                    <span className="v">{stats.tcp.listen}</span>
+                  </div>
+                  <div
+                    className="srv-tcp-cell"
+                    title={`TCP 总连接数（含其他状态 ${stats.tcp.other}）`}
+                  >
+                    <span className="k">总连接</span>
+                    <span className="v">{stats.tcp.total}</span>
+                  </div>
+                </div>
+              )}
+
+              {visibleNics.length > 0 && (
+                <div className="srv-sub-section">
+                  <div className="srv-sub-head">
+                    <span className="srv-sub-title srv-num">
+                      全部网络接口（{visibleNics.length}）
+                    </span>
+                    {virtualNicCount > 0 && (
+                      <button
+                        type="button"
+                        className={`srv-mini-toggle ${showVirtualNics ? 'active' : ''}`}
+                        onClick={() => setShowVirtualNics((v) => !v)}
+                        title="按需展开或隐藏回环 (lo) 与容器虚拟网卡 (veth / br-*)"
+                      >
+                        {showVirtualNics ? '隐藏虚拟/回环' : `虚拟/回环 (+${virtualNicCount})`}
+                      </button>
+                    )}
+                  </div>
+                  <div className="srv-table-wrap">
+                    <table className="srv-table srv-nic-table">
+                      <thead>
+                        <tr>
+                          <th>接口</th>
+                          <th style={{ width: 74, textAlign: 'right' }}>发送</th>
+                          <th style={{ width: 74, textAlign: 'right' }}>接收</th>
+                          <th style={{ width: 68, textAlign: 'right' }}>累计 ↑</th>
+                          <th style={{ width: 68, textAlign: 'right' }}>累计 ↓</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleNics.map((n) => {
+                          const isSelected = activeNic?.name === n.name;
+                          return (
+                            <tr
+                              key={n.name}
+                              className={`srv-nic-row ${isSelected ? 'active' : ''}`}
+                              onClick={() => setSelectedNic(n.name)}
+                              title={`点击切换实时波形 · ${n.name}${n.ips?.[0] ? ` (${n.ips.join(', ')})` : ''}${n.link_mbps ? ` · ${n.link_mbps} Mbps` : ''}`}
+                            >
+                              <td className="srv-nic-name-cell">
+                                <div className="srv-nic-name-line">
+                                  <span className="srv-nic-name">{n.name}</span>
+                                  {n.virtual && <span className="srv-tiny-tag">虚拟</span>}
+                                </div>
+                                {n.ips && n.ips[0] && (
+                                  <div className="srv-nic-ip srv-num">{n.ips[0]}</div>
+                                )}
+                              </td>
+                              <td className="srv-num srv-nic-tx" style={{ textAlign: 'right' }}>
+                                {formatRateShort(n.tx_bytes_rate)}
+                              </td>
+                              <td className="srv-num srv-nic-rx" style={{ textAlign: 'right' }}>
+                                {formatRateShort(n.rx_bytes_rate)}
+                              </td>
+                              <td className="srv-num" style={{ textAlign: 'right' }}>
+                                {formatBytesShort(n.tx_bytes)}
+                              </td>
+                              <td className="srv-num" style={{ textAlign: 'right' }}>
+                                {formatBytesShort(n.rx_bytes)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
             </section>
@@ -999,52 +1207,102 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
               </div>
             </section>
 
-            {/* Disk Mounts Table */}
+            {/* Disk Mounts Table & Real-time Disk IO */}
             <section className="srv-card">
-              <div className="srv-card-head">
-                <span className="srv-card-title">
-                  <HardDrive size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
-                  磁盘存储挂载
-                </span>
-                <span className="srv-card-sub srv-num">{stats?.disks?.length || 0} 个分区</span>
+              <div className="srv-card-head srv-disk-head">
+                <div className="srv-disk-head-left">
+                  <span className="srv-card-title">
+                    <HardDrive size={12} style={{ verticalAlign: -1, marginRight: 5 }} />
+                    磁盘存储挂载
+                  </span>
+                  {stats?.disk_io && (
+                    <div className="srv-disk-io-pills srv-num">
+                      <span
+                        className="srv-dio-read"
+                        title={`整机磁盘实时读取 · 累计读 ${formatBytesShort(stats.disk_io.read_bytes || 0)}`}
+                      >
+                        读 {formatRateShort(stats.disk_io.read_bytes_rate)}
+                      </span>
+                      <span
+                        className="srv-dio-write"
+                        title={`整机磁盘实时写入 · 累计写 ${formatBytesShort(stats.disk_io.write_bytes || 0)}`}
+                      >
+                        写 {formatRateShort(stats.disk_io.write_bytes_rate)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div className="srv-disk-head-right">
+                  <span className="srv-card-sub srv-num">{visibleDisks.length} 个分区</span>
+                  {virtualDiskCount > 0 && (
+                    <button
+                      type="button"
+                      className={`srv-mini-toggle ${showVirtualDisks ? 'active' : ''}`}
+                      onClick={() => setShowVirtualDisks((v) => !v)}
+                      title="按需展开或隐藏 tmpfs / devtmpfs / Docker overlay 虚拟挂载"
+                    >
+                      {showVirtualDisks ? '隐藏虚拟' : `虚拟挂载 (+${virtualDiskCount})`}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="srv-table-wrap">
                 <table className="srv-table srv-disk-table">
                   <thead>
                     <tr>
-                      <th>路径</th>
-                      <th style={{ width: 148, textAlign: 'right' }}>可用 / 大小</th>
-                      <th style={{ width: 88, textAlign: 'right' }}>已用</th>
+                      <th>挂载点 / 设备</th>
+                      <th style={{ width: 68, textAlign: 'right' }}>已用</th>
+                      <th style={{ width: 68, textAlign: 'right' }}>可用</th>
+                      <th style={{ width: 68, textAlign: 'right' }}>大小</th>
+                      <th style={{ width: 84, textAlign: 'right' }}>占比</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {!stats?.disks || stats.disks.length === 0 ? (
+                    {visibleDisks.length === 0 ? (
                       <tr>
-                        <td colSpan={3} className="srv-table-empty">
+                        <td colSpan={5} className="srv-table-empty">
                           {loading ? '正在读取挂载分区...' : '暂无分区数据'}
                         </td>
                       </tr>
                     ) : (
-                      stats.disks.map((d) => (
-                        <tr key={d.mount} title={`${d.device || ''} (${d.fs_type || ''}) → ${d.mount}`}>
-                          <td className="srv-disk-mount">{d.mount}</td>
-                          <td className="srv-num" style={{ textAlign: 'right' }}>
-                            {formatBytesShort(d.avail_bytes)} / {formatBytesShort(d.total_bytes)}
-                          </td>
-                          <td>
-                            <div className="srv-disk-usage">
-                              <div className="srv-disk-bar">
-                                <div
-                                  className={`srv-meter-fill ${meterTone(d.used_pct)}`}
-                                  style={{ width: `${Math.min(100, d.used_pct)}%` }}
-                                />
+                      visibleDisks.map((d) => {
+                        const devMeta = [d.device, d.fs_type].filter(Boolean).join(' · ');
+                        return (
+                          <tr
+                            key={`${d.mount}|${d.device || ''}`}
+                            title={`${d.device || '--'} (${d.fs_type || '--'}) → ${d.mount}`}
+                          >
+                            <td className="srv-disk-path-cell">
+                              <div className="srv-disk-mount-line">
+                                <span className="srv-disk-mount">{d.mount}</span>
+                                {d.virtual && <span className="srv-tiny-tag">虚拟</span>}
                               </div>
-                              <span className="srv-disk-pct srv-num">{d.used_pct.toFixed(0)}%</span>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
+                              {devMeta && <div className="srv-disk-dev">{devMeta}</div>}
+                            </td>
+                            <td className="srv-num" style={{ textAlign: 'right' }}>
+                              {formatBytesShort(d.used_bytes)}
+                            </td>
+                            <td className="srv-num srv-disk-avail" style={{ textAlign: 'right' }}>
+                              {formatBytesShort(d.avail_bytes)}
+                            </td>
+                            <td className="srv-num" style={{ textAlign: 'right' }}>
+                              {formatBytesShort(d.total_bytes)}
+                            </td>
+                            <td>
+                              <div className="srv-disk-usage">
+                                <div className="srv-disk-bar">
+                                  <div
+                                    className={`srv-meter-fill ${meterTone(d.used_pct)}`}
+                                    style={{ width: `${Math.min(100, d.used_pct)}%` }}
+                                  />
+                                </div>
+                                <span className="srv-disk-pct srv-num">{d.used_pct.toFixed(0)}%</span>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1060,7 +1318,7 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
           deviceId={deviceId}
           hostLabel={stats?.hostname || deviceName}
           traffic={traffic}
-          interfaces={(stats?.net_interfaces || []).map((n) => n.name)}
+          interfaces={(realNics.length > 0 ? realNics : stats?.net_interfaces || []).map((n) => n.name)}
           bootNic={trafficBootNic}
           onClose={() => setShowTrafficModal(false)}
           onSave={onUpdateTrafficConfig}

@@ -216,8 +216,10 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 	now := time.Now()
 
 	cpuPct := 0.0
-	if pct, ok := parseDarwinTopCPU(runDarwinCmd("top", "-l", "1", "-n", "0")); ok {
+	var cpuBreakdown *protocol.SysCPUBreakdown
+	if pct, bd, ok := parseDarwinTopCPUBreakdown(runDarwinCmd("top", "-l", "1", "-n", "0")); ok {
 		cpuPct = darwinRound2(pct)
+		cpuBreakdown = bd
 	}
 	l1, l5, l15 := parseDarwinLoadAvg(runDarwinCmd("sysctl", "-n", "vm.loadavg"))
 
@@ -287,6 +289,7 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 		CPUModel:      c.cpuModel,
 		CPUCores:      runtime.NumCPU(),
 		CPUPct:        cpuPct,
+		CPUBreakdown:  cpuBreakdown,
 		Load1:         darwinRound2(l1),
 		Load5:         darwinRound2(l5),
 		Load15:        darwinRound2(l15),

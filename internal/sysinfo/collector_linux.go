@@ -23,17 +23,27 @@ type netPrev struct {
 	at time.Time
 }
 
+type diskIOPrev struct {
+	readBytes  uint64
+	writeBytes uint64
+	at         time.Time
+}
+
 type collector struct {
 	mu           sync.Mutex
 	staticLoaded bool
 	osPretty     string
 	kernel       string
 	cpuModel     string
+	cpuMHz       float64
+	cpuCache     string
 
-	hasPrevCPU   bool
-	prevCPU      cpuSample
-	prevProcTick map[int]uint64
-	prevNet      map[string]netPrev
+	hasPrevCPU    bool
+	prevCPU       cpuSample
+	prevProcTick  map[int]uint64
+	prevNet       map[string]netPrev
+	hasPrevDiskIO bool
+	prevDiskIO    diskIOPrev
 }
 
 func newCollector() *collector {
@@ -81,7 +91,42 @@ func (c *collector) ensureStaticLocked() {
 	}
 
 	if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
-		c.cpuModel = parseCPUModel(string(b))
+		info := parseCPUInfo(string(b))
+		c.cpuModel = info.Model
+		c.cpuMHz = info.MHz
+		c.cpuCache = info.Cache
+	}
+	if c.cpuMHz == 0 {
+		for _, p := range []string{
+			"/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq",
+			"/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+		} {
+			if b, err := os.ReadFile(p); err == nil {
+				if khz, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64); err == nil && khz > 0 {
+					c.cpuMHz = round1(khz / 1000.0)
+					break
+				}
+			}
+		}
+	}
+	if c.cpuCache == "" {
+		for _, p := range []string{
+			"/sys/devices/system/cpu/cpu0/cache/index3/size",
+			"/sys/devices/system/cpu/cpu0/cache/index2/size",
+		} {
+			if b, err := os.ReadFile(p); err == nil {
+				sz := strings.TrimSpace(string(b))
+				if sz != "" {
+					if strings.HasSuffix(sz, "K") && !strings.HasSuffix(sz, "KB") {
+						sz = strings.TrimSuffix(sz, "K") + " KB"
+					} else if strings.HasSuffix(sz, "M") && !strings.HasSuffix(sz, "MB") {
+						sz = strings.TrimSuffix(sz, "M") + " MB"
+					}
+					c.cpuCache = sz
+					break
+				}
+			}
+		}
 	}
 	if c.cpuModel == "" {
 		if b, err := os.ReadFile("/proc/device-tree/model"); err == nil {
@@ -100,8 +145,9 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 	c.ensureStaticLocked()
 	now := time.Now()
 
-	// 1. CPU % (delta from previous /proc/stat; on very first call take a quick 120ms delta)
+	// 1. CPU % & breakdown (delta from previous /proc/stat; on very first call take a quick 120ms delta)
 	var cpuPct float64
+	var cpuBreakdown *protocol.SysCPUBreakdown
 	var cpuDeltaTotal uint64
 	curCPU, hasCurCPU := readProcStatCPU()
 	if hasCurCPU {
@@ -132,6 +178,7 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 				}
 				cpuPct = round1(busy)
 			}
+			cpuBreakdown = computeCPUBreakdown(c.prevCPU, curCPU)
 		}
 		c.prevCPU = curCPU
 	}
@@ -173,10 +220,15 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 	// 4. Network interfaces & live rates
 	ifIPs, primaryIPs := collectInterfaceIPs()
 	var netIfaces []protocol.SysNetInterface
+	var orderedNicNames []string
 	if b, err := os.ReadFile("/proc/net/dev"); err == nil {
-		raws := parseProcNetDev(string(b))
-		sharedTraffic.RecordSamples(raws, now)
-		for _, r := range raws {
+		rawContent := string(b)
+		// Keep persistent traffic accounting strictly on non-loopback, non-veth interfaces
+		sharedTraffic.RecordSamples(parseProcNetDev(rawContent), now)
+
+		allRaws := parseProcNetDevAll(rawContent)
+		var realIfaces, virtualIfaces []protocol.SysNetInterface
+		for _, r := range allRaws {
 			var rxRate, txRate float64
 			if prev, ok := c.prevNet[r.Name]; ok {
 				dt := now.Sub(prev.at).Seconds()
@@ -191,7 +243,8 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 			}
 			c.prevNet[r.Name] = netPrev{rx: r.RxBytes, tx: r.TxBytes, at: now}
 			medium, linkMbps := detectLinuxNICMedium(r.Name)
-			netIfaces = append(netIfaces, protocol.SysNetInterface{
+			virt := isVirtualNIC(r.Name)
+			item := protocol.SysNetInterface{
 				Name:        r.Name,
 				RxBytes:     r.RxBytes,
 				TxBytes:     r.TxBytes,
@@ -200,28 +253,79 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 				IPs:         ifIPs[r.Name],
 				Medium:      medium,
 				LinkMbps:    linkMbps,
-			})
+				Virtual:     virt,
+			}
+			if virt {
+				virtualIfaces = append(virtualIfaces, item)
+			} else {
+				realIfaces = append(realIfaces, item)
+			}
 		}
-		sort.Slice(netIfaces, func(i, j int) bool {
-			pi := nicPriority(netIfaces[i].Name)
-			pj := nicPriority(netIfaces[j].Name)
+		sort.Slice(realIfaces, func(i, j int) bool {
+			pi := nicPriority(realIfaces[i].Name)
+			pj := nicPriority(realIfaces[j].Name)
 			if pi != pj {
 				return pi < pj
 			}
-			return (netIfaces[i].RxBytes + netIfaces[i].TxBytes) > (netIfaces[j].RxBytes + netIfaces[j].TxBytes)
+			return (realIfaces[i].RxBytes + realIfaces[i].TxBytes) > (realIfaces[j].RxBytes + realIfaces[j].TxBytes)
 		})
+		sort.Slice(virtualIfaces, func(i, j int) bool {
+			if virtualIfaces[i].Name == "lo" && virtualIfaces[j].Name != "lo" {
+				return true
+			}
+			if virtualIfaces[j].Name == "lo" && virtualIfaces[i].Name != "lo" {
+				return false
+			}
+			return (virtualIfaces[i].RxBytes + virtualIfaces[i].TxBytes) > (virtualIfaces[j].RxBytes + virtualIfaces[j].TxBytes)
+		})
+		if len(virtualIfaces) > 16 {
+			virtualIfaces = virtualIfaces[:16]
+		}
+		for _, n := range realIfaces {
+			orderedNicNames = append(orderedNicNames, n.Name)
+		}
+		netIfaces = append(realIfaces, virtualIfaces...)
 	}
 
-	orderedNicNames := make([]string, 0, len(netIfaces))
-	for _, n := range netIfaces {
-		orderedNicNames = append(orderedNicNames, n.Name)
-	}
 	trafficSnap := sharedTraffic.Snapshot(now, orderedNicNames)
 
-	// 5. Disk mounts
+	// 5. Disk mounts & live disk read/write IO rates
 	disks := collectDiskMounts()
+	var diskIO *protocol.SysDiskIO
+	if b, err := os.ReadFile("/proc/diskstats"); err == nil {
+		curIO := parseProcDiskStats(string(b))
+		if curIO.HasData {
+			var rRate, wRate float64
+			if c.hasPrevDiskIO {
+				dt := now.Sub(c.prevDiskIO.at).Seconds()
+				if dt > 0.05 {
+					if curIO.ReadBytes >= c.prevDiskIO.readBytes {
+						rRate = float64(curIO.ReadBytes-c.prevDiskIO.readBytes) / dt
+					}
+					if curIO.WriteBytes >= c.prevDiskIO.writeBytes {
+						wRate = float64(curIO.WriteBytes-c.prevDiskIO.writeBytes) / dt
+					}
+				}
+			}
+			c.prevDiskIO = diskIOPrev{
+				readBytes:  curIO.ReadBytes,
+				writeBytes: curIO.WriteBytes,
+				at:         now,
+			}
+			c.hasPrevDiskIO = true
+			diskIO = &protocol.SysDiskIO{
+				ReadBytesRate:  rRate,
+				WriteBytesRate: wRate,
+				ReadBytes:      curIO.ReadBytes,
+				WriteBytes:     curIO.WriteBytes,
+			}
+		}
+	}
 
-	// 6. Top processes
+	// 6. TCP socket state summary (/proc/net/tcp + /proc/net/tcp6)
+	tcpStats := collectLinuxTCPStats()
+
+	// 7. Top processes
 	procs, nextProcTick := collectTopProcesses(c.prevProcTick, cpuDeltaTotal, mem.Total, runtime.NumCPU(), 15)
 	c.prevProcTick = nextProcTick
 
@@ -232,7 +336,10 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 		Arch:          runtime.GOARCH,
 		CPUModel:      c.cpuModel,
 		CPUCores:      runtime.NumCPU(),
+		CPUMHz:        c.cpuMHz,
+		CPUCache:      c.cpuCache,
 		CPUPct:        cpuPct,
+		CPUBreakdown:  cpuBreakdown,
 		Load1:         round2(load1),
 		Load5:         round2(load5),
 		Load15:        round2(load15),
@@ -248,6 +355,8 @@ func (c *collector) Collect() (*protocol.SysStats, error) {
 		PrimaryIPs:    primaryIPs,
 		NetInterfaces: netIfaces,
 		Disks:         disks,
+		DiskIO:        diskIO,
+		TCP:           tcpStats,
 		Processes:     procs,
 		Traffic:       trafficSnap,
 		SampledAt:     now.Unix(),
@@ -310,8 +419,29 @@ func nicPriority(name string) int {
 	}
 }
 
+func collectLinuxTCPStats() *protocol.SysTCPStats {
+	var total protocol.SysTCPStats
+	var anyRead bool
+	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		if b, err := os.ReadFile(path); err == nil {
+			anyRead = true
+			part := parseProcNetTCP(string(b))
+			total.Established += part.Established
+			total.TimeWait += part.TimeWait
+			total.Listen += part.Listen
+			total.Other += part.Other
+			total.Total += part.Total
+		}
+	}
+	if !anyRead {
+		return nil
+	}
+	return &total
+}
+
 func collectInterfaceIPs() (map[string][]string, []string) {
 	byName := make(map[string][]string)
+	byName["lo"] = []string{"127.0.0.1"}
 	var primary []string
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -353,7 +483,7 @@ var ignoredFSTypes = map[string]bool{
 	"pstore": true, "securityfs": true, "debugfs": true, "tracefs": true,
 	"configfs": true, "fusectl": true, "mqueue": true, "hugetlbfs": true,
 	"autofs": true, "binfmt_misc": true, "nsfs": true, "efivarfs": true,
-	"bpf": true, "rpc_pipefs": true, "overlay": true, "squashfs": true,
+	"bpf": true, "rpc_pipefs": true, "squashfs": true,
 	"ramfs": true, "fuse.lxcfs": true, "fuse.portal": true,
 }
 
@@ -364,7 +494,7 @@ func collectDiskMounts() []protocol.SysDiskMount {
 	}
 	seenMount := make(map[string]bool)
 	seenDev := make(map[string]bool)
-	var disks []protocol.SysDiskMount
+	var realDisks, virtualDisks []protocol.SysDiskMount
 
 	for _, line := range strings.Split(string(b), "\n") {
 		fields := strings.Fields(line)
@@ -378,15 +508,12 @@ func collectDiskMounts() []protocol.SysDiskMount {
 		if strings.HasPrefix(mount, "/snap/") || strings.HasPrefix(mount, "/proc") || strings.HasPrefix(mount, "/sys") || mount == "/mnt/user0" {
 			continue
 		}
-		// Skip noisy per-user tmpfs mounts unless root/boot/shm/run
-		if (fsType == "tmpfs" || fsType == "devtmpfs") && mount != "/run" && mount != "/dev/shm" && !strings.HasPrefix(mount, "/run/user/") {
-			continue
-		}
 		if seenMount[mount] {
 			continue
 		}
+		isVirtual := fsType == "tmpfs" || fsType == "devtmpfs" || fsType == "overlay"
 		// Deduplicate bind mounts pointing to the same real block device (except keeping "/")
-		if strings.HasPrefix(dev, "/dev/") && seenDev[dev] && mount != "/" {
+		if !isVirtual && strings.HasPrefix(dev, "/dev/") && seenDev[dev] && mount != "/" {
 			continue
 		}
 		var st syscall.Statfs_t
@@ -405,10 +532,10 @@ func collectDiskMounts() []protocol.SysDiskMount {
 		}
 		usedPct := round1(float64(used) / float64(total) * 100.0)
 		seenMount[mount] = true
-		if strings.HasPrefix(dev, "/dev/") {
+		if !isVirtual && strings.HasPrefix(dev, "/dev/") {
 			seenDev[dev] = true
 		}
-		disks = append(disks, protocol.SysDiskMount{
+		item := protocol.SysDiskMount{
 			Mount:      mount,
 			Device:     dev,
 			FSType:     fsType,
@@ -416,21 +543,35 @@ func collectDiskMounts() []protocol.SysDiskMount {
 			UsedBytes:  used,
 			AvailBytes: avail,
 			UsedPct:    usedPct,
-		})
+			Virtual:    isVirtual,
+		}
+		if isVirtual {
+			virtualDisks = append(virtualDisks, item)
+		} else {
+			realDisks = append(realDisks, item)
+		}
 	}
 
-	sort.Slice(disks, func(i, j int) bool {
-		ri := diskRank(disks[i])
-		rj := diskRank(disks[j])
+	sort.Slice(realDisks, func(i, j int) bool {
+		ri := diskRank(realDisks[i])
+		rj := diskRank(realDisks[j])
 		if ri != rj {
 			return ri < rj
 		}
-		return disks[i].Mount < disks[j].Mount
+		return realDisks[i].Mount < realDisks[j].Mount
 	})
-	if len(disks) > 10 {
-		disks = disks[:10]
+	if len(realDisks) > 12 {
+		realDisks = realDisks[:12]
 	}
-	return disks
+
+	sort.Slice(virtualDisks, func(i, j int) bool {
+		return virtualDisks[i].Mount < virtualDisks[j].Mount
+	})
+	if len(virtualDisks) > 20 {
+		virtualDisks = virtualDisks[:20]
+	}
+
+	return append(realDisks, virtualDisks...)
 }
 
 func diskRank(d protocol.SysDiskMount) int {

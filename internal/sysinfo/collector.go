@@ -115,8 +115,15 @@ func parseOSRelease(content string) string {
 	return name
 }
 
-func parseCPUModel(content string) string {
-	var model, hardware string
+type cpuInfoSpec struct {
+	Model string
+	MHz   float64
+	Cache string
+}
+
+func parseCPUInfo(content string) cpuInfoSpec {
+	var spec cpuInfoSpec
+	var hardware string
 	for _, rawLine := range strings.Split(content, "\n") {
 		colon := strings.IndexByte(rawLine, ':')
 		if colon <= 0 {
@@ -135,22 +142,33 @@ func parseCPUModel(content string) string {
 					continue
 				}
 			}
-			if model == "" {
-				model = v
+			if spec.Model == "" {
+				spec.Model = strings.Join(strings.Fields(v), " ")
 			}
 		case "hardware":
 			if hardware == "" {
-				hardware = v
+				hardware = strings.Join(strings.Fields(v), " ")
+			}
+		case "cpu mhz":
+			if spec.MHz == 0 {
+				if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+					spec.MHz = float64(int(f*10+0.5)) / 10.0
+				}
+			}
+		case "cache size":
+			if spec.Cache == "" {
+				spec.Cache = strings.Join(strings.Fields(v), " ")
 			}
 		}
 	}
-	if model != "" {
-		return strings.Join(strings.Fields(model), " ")
+	if spec.Model == "" && hardware != "" {
+		spec.Model = hardware
 	}
-	if hardware != "" {
-		return strings.Join(strings.Fields(hardware), " ")
-	}
-	return ""
+	return spec
+}
+
+func parseCPUModel(content string) string {
+	return parseCPUInfo(content).Model
 }
 
 type memSnapshot struct {
@@ -208,8 +226,16 @@ func parseMemInfo(content string) memSnapshot {
 }
 
 type cpuSample struct {
-	total uint64
-	idle  uint64
+	total    uint64
+	idle     uint64 // idle + iowait (used for overall CPU busy %)
+	user     uint64
+	nice     uint64
+	system   uint64
+	idleOnly uint64
+	iowait   uint64
+	irq      uint64
+	softirq  uint64
+	steal    uint64
 }
 
 func parseProcStatCPU(content string) (cpuSample, bool) {
@@ -236,13 +262,63 @@ func parseProcStatCPU(content string) (cpuSample, bool) {
 		for _, v := range nums {
 			total += v
 		}
-		idle := nums[3]
-		if len(nums) > 4 {
-			idle += nums[4] // iowait
+		s := cpuSample{
+			total:    total,
+			user:     nums[0],
+			nice:     nums[1],
+			system:   nums[2],
+			idleOnly: nums[3],
+			idle:     nums[3],
 		}
-		return cpuSample{total: total, idle: idle}, true
+		if len(nums) > 4 {
+			s.iowait = nums[4]
+			s.idle += nums[4]
+		}
+		if len(nums) > 5 {
+			s.irq = nums[5]
+		}
+		if len(nums) > 6 {
+			s.softirq = nums[6]
+		}
+		if len(nums) > 7 {
+			s.steal = nums[7]
+		}
+		return s, true
 	}
 	return cpuSample{}, false
+}
+
+func computeCPUBreakdown(prev, cur cpuSample) *protocol.SysCPUBreakdown {
+	if cur.total <= prev.total {
+		return nil
+	}
+	dt := float64(cur.total - prev.total)
+	if dt <= 0 {
+		return nil
+	}
+	pct := func(a, b uint64) float64 {
+		if b <= a {
+			return 0
+		}
+		v := float64(b-a) / dt * 100.0
+		if v < 0 {
+			v = 0
+		}
+		if v > 100 {
+			v = 100
+		}
+		return float64(int(v*10+0.5)) / 10.0
+	}
+	return &protocol.SysCPUBreakdown{
+		User:    pct(prev.user, cur.user),
+		System:  pct(prev.system, cur.system),
+		Nice:    pct(prev.nice, cur.nice),
+		Idle:    pct(prev.idleOnly, cur.idleOnly),
+		IOWait:  pct(prev.iowait, cur.iowait),
+		IRQ:     pct(prev.irq, cur.irq),
+		SoftIRQ: pct(prev.softirq, cur.softirq),
+		Steal:   pct(prev.steal, cur.steal),
+	}
 }
 
 type netRawCounters struct {
@@ -253,7 +329,19 @@ type netRawCounters struct {
 	LinkMbps int
 }
 
-func parseProcNetDev(content string) []netRawCounters {
+func isVirtualNIC(name string) bool {
+	if name == "lo" {
+		return true
+	}
+	for _, pfx := range []string{"veth", "br-", "virbr", "cali", "flannel", "cni", "kube"} {
+		if strings.HasPrefix(name, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseProcNetDevFiltered(content string, includeLoopbackAndVeth bool) []netRawCounters {
 	var out []netRawCounters
 	for _, rawLine := range strings.Split(content, "\n") {
 		colon := strings.IndexByte(rawLine, ':')
@@ -261,7 +349,10 @@ func parseProcNetDev(content string) []netRawCounters {
 			continue
 		}
 		name := strings.TrimSpace(rawLine[:colon])
-		if name == "" || name == "lo" || strings.HasPrefix(name, "veth") {
+		if name == "" {
+			continue
+		}
+		if !includeLoopbackAndVeth && (name == "lo" || strings.HasPrefix(name, "veth")) {
 			continue
 		}
 		fields := strings.Fields(rawLine[colon+1:])
@@ -276,6 +367,146 @@ func parseProcNetDev(content string) []netRawCounters {
 		out = append(out, netRawCounters{Name: name, RxBytes: rx, TxBytes: tx})
 	}
 	return out
+}
+
+func parseProcNetDev(content string) []netRawCounters {
+	return parseProcNetDevFiltered(content, false)
+}
+
+func parseProcNetDevAll(content string) []netRawCounters {
+	return parseProcNetDevFiltered(content, true)
+}
+
+type diskIOStat struct {
+	ReadBytes  uint64
+	WriteBytes uint64
+	HasData    bool
+}
+
+func isIgnoredBlockDevice(name string) bool {
+	for _, pfx := range []string{"loop", "ram", "zram", "sr", "fd", "nbd"} {
+		if strings.HasPrefix(name, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// isWholeDiskName identifies primary whole-disk devices (sda, vda, xvda, nvme0n1, mmcblk0)
+// while excluding partitions (sda1, vda2, nvme0n1p1, mmcblk0p1) so read/write bytes are never double-counted.
+func isWholeDiskName(name string) bool {
+	if strings.HasPrefix(name, "nvme") {
+		// nvme0n1 -> whole disk; nvme0n1p1 -> partition
+		nIdx := strings.IndexByte(name, 'n')
+		if nIdx < 0 {
+			return false
+		}
+		rest := name[nIdx+1:]
+		return strings.Contains(rest, "n") && !strings.Contains(rest, "p")
+	}
+	if strings.HasPrefix(name, "mmcblk") {
+		rest := strings.TrimPrefix(name, "mmcblk")
+		if rest == "" {
+			return false
+		}
+		for i := 0; i < len(rest); i++ {
+			if rest[i] < '0' || rest[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	for _, pfx := range []string{"sd", "vd", "xvd", "hd"} {
+		if strings.HasPrefix(name, pfx) {
+			rest := strings.TrimPrefix(name, pfx)
+			if rest == "" {
+				return false
+			}
+			for i := 0; i < len(rest); i++ {
+				if rest[i] < 'a' || rest[i] > 'z' {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// parseProcDiskStats sums sector reads/writes (512 bytes/sector) across physical whole disks,
+// falling back to dm-*/partition rows only when no whole-disk entries exist (e.g. virtualized/LVM-only guests).
+func parseProcDiskStats(content string) diskIOStat {
+	var whole, fallback diskIOStat
+	for _, rawLine := range strings.Split(content, "\n") {
+		fields := strings.Fields(rawLine)
+		if len(fields) < 10 {
+			continue
+		}
+		name := fields[2]
+		if isIgnoredBlockDevice(name) {
+			continue
+		}
+		readSectors, err1 := strconv.ParseUint(fields[5], 10, 64)
+		writeSectors, err2 := strconv.ParseUint(fields[9], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		rBytes := readSectors * 512
+		wBytes := writeSectors * 512
+		if isWholeDiskName(name) {
+			whole.ReadBytes += rBytes
+			whole.WriteBytes += wBytes
+			whole.HasData = true
+		} else if strings.HasPrefix(name, "dm-") || strings.HasPrefix(name, "md") ||
+			strings.HasPrefix(name, "sd") || strings.HasPrefix(name, "vd") ||
+			strings.HasPrefix(name, "xvd") || strings.HasPrefix(name, "nvme") ||
+			strings.HasPrefix(name, "mmcblk") {
+			fallback.ReadBytes += rBytes
+			fallback.WriteBytes += wBytes
+			fallback.HasData = true
+		}
+	}
+	if whole.HasData {
+		return whole
+	}
+	return fallback
+}
+
+// parseProcNetTCP counts Linux /proc/net/tcp or /proc/net/tcp6 socket states (capped at 50k lines for safety).
+func parseProcNetTCP(content string) protocol.SysTCPStats {
+	var st protocol.SysTCPStats
+	lines := strings.Split(content, "\n")
+	limit := len(lines)
+	if limit > 50001 {
+		limit = 50001
+	}
+	for i := 1; i < limit; i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		switch strings.ToUpper(fields[3]) {
+		case "01":
+			st.Established++
+			st.Total++
+		case "06":
+			st.TimeWait++
+			st.Total++
+		case "0A":
+			st.Listen++
+			st.Total++
+		default:
+			if len(fields[3]) == 2 {
+				st.Other++
+				st.Total++
+			}
+		}
+	}
+	return st
 }
 
 type procPIDStat struct {
