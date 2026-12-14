@@ -116,7 +116,10 @@ export const FileManager: React.FC<FileManagerProps> = ({
   const [currentPath, setCurrentPath] = useState(remoteOS === 'windows' ? 'C:\\' : '/');
   const [pathInput, setPathInput] = useState(remoteOS === 'windows' ? 'C:\\' : '/');
   const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [hasLoadedDir, setHasLoadedDir] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingHint, setLoadingHint] = useState('正在加载目录...');
+  const [loadError, setLoadError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [transfer, setTransfer] = useState<TransferProgressState | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -155,24 +158,120 @@ export const FileManager: React.FC<FileManagerProps> = ({
   }, []);
   const currentPathRef = useRef(currentPath);
   currentPathRef.current = currentPath;
+  const remoteOSRef = useRef(remoteOS);
+  remoteOSRef.current = remoteOS;
+  const rootsLenRef = useRef(roots.length);
+  rootsLenRef.current = roots.length;
+  const hasLoadedDirRef = useRef(hasLoadedDir);
+  hasLoadedDirRef.current = hasLoadedDir;
 
   const downloadsRef = useRef<
     Map<string, { name: string; chunks: Uint8Array[]; bytes: number; startedAt: number }>
   >(new Map());
   const pendingUploadAckRef = useRef<Map<string, (resp: FileResp) => void>>(new Map());
   const reqCounterRef = useRef(0);
+  const activeReqRef = useRef<{
+    reqId: string;
+    op: 'roots' | 'list';
+    targetPath: string;
+    afterRootsPath?: string;
+    attempt: number;
+    timer: number | null;
+  } | null>(null);
 
   const nextReqId = () => `f-${++reqCounterRef.current}`;
 
+  const clearActiveReq = useCallback(() => {
+    if (activeReqRef.current?.timer != null) {
+      window.clearTimeout(activeReqRef.current.timer);
+    }
+    activeReqRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearActiveReq();
+    };
+  }, [clearActiveReq]);
+
   const listDir = useCallback(
-    (targetPath: string) => {
+    (targetPath: string, attempt = 0) => {
       if (!session || !connected) return;
+      clearActiveReq();
+      const reqId = nextReqId();
       setLoading(true);
-      setStatusMsg('');
-      session.sendFileReq({ req_id: nextReqId(), op: 'list', path: targetPath });
+      setLoadError('');
+      setLoadingHint(
+        attempt > 0 ? `当前线路较慢，正在重试读取目录 (${attempt + 1}/3)...` : '正在加载目录...'
+      );
+      if (attempt === 0) {
+        setStatusMsg('');
+      }
+      const timer = window.setTimeout(() => {
+        if (activeReqRef.current?.reqId !== reqId) return;
+        if (attempt < 2) {
+          listDir(targetPath, attempt + 1);
+          return;
+        }
+        clearActiveReq();
+        setLoading(false);
+        const msg = '读取目录超时（当前线路可能丢包），请点击重试或切换中转线路';
+        setLoadError(msg);
+        setStatusMsg(msg);
+      }, 5500);
+      activeReqRef.current = { reqId, op: 'list', targetPath, attempt, timer };
+      session.sendFileReq({ req_id: reqId, op: 'list', path: targetPath });
     },
-    [session, connected]
+    [session, connected, clearActiveReq]
   );
+
+  const requestRoots = useCallback(
+    (attempt = 0, afterRootsPath?: string) => {
+      if (!session || !connected) return;
+      clearActiveReq();
+      const reqId = nextReqId();
+      setLoading(true);
+      setLoadError('');
+      setLoadingHint(
+        attempt > 0 ? `当前线路较慢，正在重试读取根目录 (${attempt + 1}/3)...` : '正在加载目录...'
+      );
+      if (attempt === 0) {
+        setStatusMsg('');
+      }
+      const timer = window.setTimeout(() => {
+        if (activeReqRef.current?.reqId !== reqId) return;
+        if (attempt < 2) {
+          requestRoots(attempt + 1, afterRootsPath);
+          return;
+        }
+        clearActiveReq();
+        setLoading(false);
+        const msg = '读取远程根目录超时（当前线路可能丢包），请点击重试或切换中转线路';
+        setLoadError(msg);
+        setStatusMsg(msg);
+      }, 4500);
+      activeReqRef.current = {
+        reqId,
+        op: 'roots',
+        targetPath: '',
+        afterRootsPath,
+        attempt,
+        timer,
+      };
+      session.sendFileReq({ req_id: reqId, op: 'roots' });
+    },
+    [session, connected, clearActiveReq]
+  );
+
+  const handleRefresh = useCallback(() => {
+    if (!session || !connected) return;
+    if (rootsLenRef.current === 0) {
+      requestRoots(0, currentPathRef.current || undefined);
+    } else {
+      const fallback = remoteOSRef.current === 'windows' ? 'C:\\' : '/';
+      listDir(currentPathRef.current || fallback, 0);
+    }
+  }, [session, connected, requestRoots, listDir]);
 
   useEffect(() => {
     const unsub = registerFileListener((resp) => {
@@ -183,27 +282,57 @@ export const FileManager: React.FC<FileManagerProps> = ({
         return;
       }
       if (!resp.ok && resp.error) {
+        if (
+          activeReqRef.current &&
+          (activeReqRef.current.reqId === resp.req_id || resp.op === 'roots' || resp.op === 'list')
+        ) {
+          clearActiveReq();
+        }
         setLoading(false);
+        setLoadError(resp.error);
         setStatusMsg(`操作失败: ${resp.error}`);
         return;
       }
       switch (resp.op) {
-        case 'roots':
-          setRoots(resp.entries || []);
-          if (resp.entries && resp.entries.length > 0) {
-            listDir(resp.entries[0].path);
+        case 'roots': {
+          const afterPath =
+            activeReqRef.current?.op === 'roots' ? activeReqRef.current.afterRootsPath : undefined;
+          if (activeReqRef.current?.op === 'roots') {
+            clearActiveReq();
           }
+          const nextRoots = resp.entries || [];
+          setRoots(nextRoots);
+          const fallbackPath =
+            afterPath ||
+            (nextRoots.length > 0
+              ? nextRoots[0].path
+              : currentPathRef.current || (remoteOSRef.current === 'windows' ? 'C:\\' : '/'));
+          listDir(fallbackPath, 0);
           break;
-        case 'list':
+        }
+        case 'list': {
+          if (
+            activeReqRef.current &&
+            activeReqRef.current.op === 'list' &&
+            activeReqRef.current.reqId !== resp.req_id &&
+            activeReqRef.current.targetPath !== (resp.path || '')
+          ) {
+            return;
+          }
+          clearActiveReq();
           setLoading(false);
+          setHasLoadedDir(true);
+          setLoadError('');
+          setStatusMsg('');
           setCurrentPath(resp.path || '');
           setPathInput(resp.path || '');
           setEntries(resp.entries || []);
           break;
+        }
         case 'mkdir':
         case 'delete':
         case 'rename':
-          listDir(currentPathRef.current);
+          listDir(currentPathRef.current, 0);
           break;
         case 'download': {
           const tid = resp.transfer_id || '';
@@ -244,13 +373,22 @@ export const FileManager: React.FC<FileManagerProps> = ({
       }
     });
     return unsub;
-  }, [registerFileListener, listDir]);
+  }, [registerFileListener, listDir, clearActiveReq]);
 
   useEffect(() => {
-    if (active && connected && session && roots.length === 0) {
-      session.sendFileReq({ req_id: nextReqId(), op: 'roots' });
+    if (!connected) {
+      clearActiveReq();
+      setLoading(false);
+      return;
     }
-  }, [active, connected, session, roots.length]);
+    if (!active || !session) return;
+    if (rootsLenRef.current === 0) {
+      requestRoots(0);
+    } else if (!hasLoadedDirRef.current) {
+      const fallback = remoteOSRef.current === 'windows' ? 'C:\\' : '/';
+      listDir(currentPathRef.current || fallback, 0);
+    }
+  }, [active, connected, session, clearActiveReq, requestRoots, listDir]);
 
   const goParent = () => {
     if (!currentPath) return;
@@ -846,8 +984,8 @@ export const FileManager: React.FC<FileManagerProps> = ({
             if (e.key === 'Enter') listDir(pathInput);
           }}
         />
-        <button className="btn btn-sm" onClick={() => listDir(currentPath)} title="刷新">
-          <RefreshCw size={13} />
+        <button className="btn btn-sm" onClick={handleRefresh} title="刷新" disabled={!connected}>
+          <RefreshCw size={13} className={loading ? 'spin' : ''} />
         </button>
         <button className="btn btn-sm" onClick={handleMkdir}>
           <FolderPlus size={13} />
@@ -1034,7 +1172,24 @@ export const FileManager: React.FC<FileManagerProps> = ({
             {loading ? (
               <tr>
                 <td colSpan={4} style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)' }}>
-                  正在加载目录...
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <RefreshCw size={13} className="spin" />
+                    {loadingHint}
+                  </span>
+                </td>
+              </tr>
+            ) : !hasLoadedDir ? (
+              <tr>
+                <td colSpan={4} style={{ textAlign: 'center', padding: 32, color: 'var(--text-muted)' }}>
+                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                    <span>{loadError || (connected ? '尚未加载远程目录' : '正在等待远程连接恢复...')}</span>
+                    {connected && (
+                      <button type="button" className="btn btn-sm btn-primary" onClick={handleRefresh}>
+                        <RefreshCw size={12} />
+                        重新加载目录
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ) : entries.length === 0 ? (

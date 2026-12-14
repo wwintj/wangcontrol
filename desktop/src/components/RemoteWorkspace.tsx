@@ -302,6 +302,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 }) => {
   const [status, setStatus] = useState<SessionStatus>('connecting');
   const [statusDetail, setStatusDetail] = useState('正在初始化连接...');
+  const [activeSession, setActiveSession] = useState<WangControlSession | null>(null);
   const [transport, setTransport] = useState<TransportKind | undefined>(undefined);
   const [activeRelayName, setActiveRelayName] = useState<string>('');
   const [activeRelayUrl, setActiveRelayUrl] = useState<string>('');
@@ -1271,6 +1272,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       }
     );
     sessionRef.current = sess;
+    setActiveSession(sess);
     void sess.connect();
 
     return () => {
@@ -1283,6 +1285,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       remoteDesktopDirRef.current = '';
       sess.disconnect();
       sessionRef.current = null;
+      setActiveSession(null);
     };
   }, [tab.tabId, tab.routeMode, tab.preferredRelayUrl, tab.directEndpoint, enabledRelaysKey, paintFrame]);
 
@@ -4294,7 +4297,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
       {/* Admin Terminal View */}
       <RemoteTerminal
-        session={sessionRef.current}
+        session={activeSession}
         connected={status === 'connected'}
         active={tab.activeView === 'terminal'}
         termId={`term-${tab.tabId}`}
@@ -4305,7 +4308,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
       {/* File Manager View */}
       <FileManager
-        session={sessionRef.current}
+        session={activeSession}
         connected={status === 'connected'}
         active={tab.activeView === 'files'}
         hostLabel={tab.device.name}
@@ -4339,7 +4342,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       {/* E2EE LAN TCP Port-Forwarding / WebUI Tunnel View */}
       <LanTunnelPanel
         ref={tunnelPanelRef}
-        session={sessionRef.current}
+        session={activeSession}
         connected={status === 'connected'}
         active={tab.activeView === 'tunnel'}
         device={tab.device}
