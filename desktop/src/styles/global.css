@@ -2929,7 +2929,11 @@ select.select-sm {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 100;
+  z-index: 400;
+}
+
+.modal-backdrop.qr-backdrop {
+  z-index: 460;
 }
 
 .modal-card {
@@ -10361,9 +10365,34 @@ body.fleet-reordering * {
 }
 
 /* QR Pairing Modal */
-.qr-pairing-modal {
-  width: 440px;
-  max-width: calc(100vw - 24px);
+.modal-card.qr-pairing-modal {
+  width: 452px;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 28px);
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+  overflow: hidden;
+}
+
+.modal-card.qr-pairing-modal .modal-title {
+  flex-shrink: 0;
+  margin-bottom: 12px;
+}
+
+.qr-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-card.qr-pairing-modal .modal-footer {
+  flex-shrink: 0;
+  margin-top: 14px;
 }
 
 .qr-pair-desc {
@@ -10519,7 +10548,8 @@ body.fleet-reordering * {
 
 @media (max-width: 768px) {
   .welcome {
-    padding: 56px 16px 24px;
+    justify-content: flex-start !important;
+    padding: 58px 16px 28px !important;
     gap: 16px;
   }
 
@@ -10527,36 +10557,129 @@ body.fleet-reordering * {
     grid-template-columns: minmax(0, 1fr) !important;
   }
 
-  .modal,
-  .settings-modal {
-    width: calc(100vw - 18px) !important;
-    max-width: calc(100vw - 18px) !important;
-    max-height: calc(100dvh - 24px) !important;
+  .modal-backdrop {
+    padding: max(10px, env(safe-area-inset-top, 0px)) 10px max(10px, env(safe-area-inset-bottom, 0px));
   }
 
-  .settings-shell {
+  .modal-card {
+    width: calc(100vw - 20px) !important;
+    max-width: calc(100vw - 20px) !important;
+    max-height: calc(100dvh - 24px) !important;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 16px !important;
+  }
+
+  .modal-card.settings-modal {
     flex-direction: column !important;
+    width: calc(100vw - 18px) !important;
+    max-width: calc(100vw - 18px) !important;
+    height: calc(100dvh - 28px) !important;
+    max-height: calc(100dvh - 28px) !important;
+    padding: 0 !important;
+    overflow: hidden !important;
   }
 
   .settings-nav {
     width: 100% !important;
     min-width: 0 !important;
+    flex-shrink: 0 !important;
     border-right: none !important;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     padding: 8px 10px !important;
     flex-direction: row !important;
-    overflow-x: auto;
-    gap: 6px !important;
+    justify-content: flex-start !important;
+  }
+
+  .settings-nav > div {
+    width: 100%;
+    min-width: 0;
   }
 
   .settings-nav-brand,
-  .settings-nav-footer {
+  .settings-nav-foot {
     display: none !important;
   }
 
+  .settings-nav-list {
+    flex-direction: row !important;
+    overflow-x: auto;
+    gap: 6px !important;
+    scrollbar-width: none;
+  }
+
+  .settings-nav-list::-webkit-scrollbar {
+    display: none;
+  }
+
   .settings-nav-item {
-    flex-shrink: 0;
+    width: auto !important;
+    flex-shrink: 0 !important;
     padding: 6px 10px !important;
+    gap: 6px !important;
+    font-size: 12px !important;
+    white-space: nowrap;
+  }
+
+  .settings-nav-label {
+    flex: none !important;
+  }
+
+  .settings-pane {
+    flex: 1 !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    overflow: hidden !important;
+  }
+
+  .settings-pane-header {
+    padding: 12px 14px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .settings-pane-title {
+    font-size: 15px !important;
+  }
+
+  .settings-pane-sub {
+    font-size: 11.5px !important;
+  }
+
+  .settings-pane-body {
+    padding: 12px 14px !important;
+    flex: 1 !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-pane-footer {
+    padding: 10px 14px !important;
+    flex-wrap: wrap !important;
+    gap: 8px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .settings-dirty-hint {
+    width: 100%;
+    font-size: 11px;
+  }
+
+  .option-grid,
+  .relay-detail-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .update-hero-card,
+  .relay-sync-row {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+  }
+
+  .sync-status-meta-row,
+  .sync-status-actions {
+    flex-wrap: wrap !important;
   }
 
   .srv-monitor-root {

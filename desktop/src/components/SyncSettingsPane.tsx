@@ -226,14 +226,14 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
       {/* Mobile / Tablet QR Quick Pairing Card */}
       {onOpenQrPairing && (
         <div className="settings-group-card">
-          <div className="settings-group-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Smartphone size={14} color="#60a5fa" />
-              <span className="settings-group-title">手机 / 平板扫码配对</span>
+          <div className="settings-card-header" style={{ marginBottom: 8 }}>
+            <div className="settings-group-title" style={{ marginBottom: 0 }}>
+              <Smartphone size={14} color="#60a5fa" style={{ flexShrink: 0 }} />
+              <span>手机 / 平板扫码配对</span>
             </div>
             <span className="badge badge-blue">1 秒同步</span>
           </div>
-          <div className="settings-group-desc">
+          <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.55 }}>
             在新安装的 Android 手机或平板上扫码，即可自动导入全部中转节点并拉取端到端加密主机库，免去手动输入密钥。
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

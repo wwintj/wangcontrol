@@ -241,19 +241,19 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop">
-      <div className="modal qr-pairing-modal">
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+    <div className="modal-backdrop qr-backdrop">
+      <div className="modal-card qr-pairing-modal">
+        <div className="modal-title">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             {mode === 'show' ? <QrCode size={17} color="#60a5fa" /> : <Smartphone size={17} color="#34d399" />}
-            <h3>{mode === 'show' ? '手机 / 平板扫码配对' : '扫码快速同步配置'}</h3>
+            <span>{mode === 'show' ? '手机 / 平板扫码配对' : '扫码快速同步配置'}</span>
           </div>
           <button type="button" className="btn btn-icon" onClick={onClose} title="关闭">
             <X size={15} />
           </button>
         </div>
 
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="qr-modal-body">
           {mode === 'show' ? (
             <>
               <div className="qr-pair-desc">
@@ -334,13 +334,13 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 <canvas ref={canvasRef} style={{ display: 'none' }} />
               </div>
 
-              <div className="qr-manual-import">
-                <label className="form-label" style={{ marginBottom: 4 }}>
+              <div className="qr-manual-import field" style={{ marginBottom: 0 }}>
+                <label style={{ marginBottom: 4 }}>
                   或直接粘贴电脑端复制的配对码：
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input
-                    className="form-input"
+                    className="glass-input"
                     placeholder="wangcontrol-pair://v1#..."
                     value={manualText}
                     onChange={(e) => setManualText(e.target.value)}

@@ -146,9 +146,9 @@ export function initAndroidBridge(): void {
     getVersion: async () => {
       try {
         const res = await Native.getVersion();
-        return res.version || '1.6.18';
+        return res.version || '1.6.19';
       } catch {
-        return '1.6.18';
+        return '1.6.19';
       }
     },
     getHostname: async () => {

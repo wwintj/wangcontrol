@@ -2876,11 +2876,18 @@ export const App: React.FC = () => {
         }}
         onScanLan={() => void scanLan()}
         onOpenSettings={(tab = 'security') => {
+          if (isNarrowViewport()) setSidebarHidden(true);
           setSettingsInitialRelayId(null);
           setSettingsModalTab(tab);
         }}
-        onOpenAddManual={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}
-        onOpenAddUnraid={() => setAddManualMode('unraid')}
+        onOpenAddManual={() => {
+          if (isNarrowViewport()) setSidebarHidden(true);
+          setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan');
+        }}
+        onOpenAddUnraid={() => {
+          if (isNarrowViewport()) setSidebarHidden(true);
+          setAddManualMode('unraid');
+        }}
         onConnect={handleConnect}
         onSwitchRoute={handleSwitchRoute}
         onDisconnectDevice={handleDisconnectDevice}
