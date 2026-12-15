@@ -362,6 +362,15 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [touchZoom, setTouchZoom] = useState(1);
   const [touchPan, setTouchPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [landscapeLocked, setLandscapeLocked] = useState(false);
+  const [touchKeyboardOpen, setTouchKeyboardOpen] = useState(false);
+  const touchKeyboardOpenRef = useRef(false);
+  touchKeyboardOpenRef.current = touchKeyboardOpen;
+  const preKeyboardViewRef = useRef<{ active: boolean; zoom: number; pan: { x: number; y: number } }>({
+    active: false,
+    zoom: 1,
+    pan: { x: 0, y: 0 },
+  });
+  const kbdUserAdjustedPanRef = useRef(false);
   const touchZoomRef = useRef(1);
   touchZoomRef.current = touchZoom;
   const touchPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -379,13 +388,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     startAt: number;
     moved: boolean;
     draggingLeft: boolean;
+    panningCanvas: boolean;
     longPressFired: boolean;
     longPressTimer: number | null;
     lastTapAt: number;
     pinchStartDist: number;
     pinchStartZoom: number;
+    twoStartMidX: number;
+    twoStartMidY: number;
     twoLastMidX: number;
     twoLastMidY: number;
+    twoIntent: 'undecided' | 'pan' | 'pinch' | 'scroll';
     twoMoved: boolean;
     twoStartAt: number;
   }>({
@@ -397,13 +410,17 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     startAt: 0,
     moved: false,
     draggingLeft: false,
+    panningCanvas: false,
     longPressFired: false,
     longPressTimer: null,
     lastTapAt: 0,
     pinchStartDist: 0,
     pinchStartZoom: 1,
+    twoStartMidX: 0,
+    twoStartMidY: 0,
     twoLastMidX: 0,
     twoLastMidY: 0,
+    twoIntent: 'undecided',
     twoMoved: false,
     twoStartAt: 0,
   });
@@ -2220,7 +2237,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     return { x, y };
   };
 
-  const clampTouchPan = (panX: number, panY: number, zoom: number) => {
+  const clampTouchPan = (panX: number, panY: number, zoom: number, bottomInsetOverride?: number) => {
     if (zoom <= 1.01) return { x: 0, y: 0 };
     const vp = viewportRef.current;
     const canvas = canvasRef.current;
@@ -2228,12 +2245,45 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const vpH = vp ? vp.clientHeight : window.innerHeight;
     const baseW = canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW;
     const baseH = canvas && canvas.offsetHeight > 0 ? canvas.offsetHeight : vpH;
+    const bottomInset = bottomInsetOverride ?? (touchKeyboardOpenRef.current ? 44 : 0);
     const maxX = Math.max(0, (baseW * zoom - vpW) / 2);
     const maxY = Math.max(0, (baseH * zoom - vpH) / 2);
+    const minY = -(maxY + bottomInset);
     return {
       x: Math.max(-maxX, Math.min(maxX, panX)),
-      y: Math.max(-maxY, Math.min(maxY, panY)),
+      y: Math.max(minY, Math.min(maxY, panY)),
     };
+  };
+
+  // Gently pan zoomed viewport whenever trackpad cursor approaches the visible screen edges
+  const autoPanForTrackpadCursor = (nx: number, ny: number) => {
+    const zoom = touchZoomRef.current;
+    if (zoom <= 1.04) return;
+    const vp = viewportRef.current;
+    const canvas = canvasRef.current;
+    if (!vp || !canvas || canvas.offsetWidth <= 0 || canvas.offsetHeight <= 0) return;
+    const vpW = vp.clientWidth;
+    const vpH = vp.clientHeight;
+    const bottomInset = touchKeyboardOpenRef.current ? 44 : 0;
+    const usableH = Math.max(80, vpH - bottomInset);
+    const curPan = touchPanRef.current;
+    const screenX = vpW / 2 + (nx - 0.5) * canvas.offsetWidth * zoom + curPan.x;
+    const screenY = vpH / 2 + (ny - 0.5) * canvas.offsetHeight * zoom + curPan.y;
+    const marginX = Math.min(60, vpW * 0.14);
+    const marginY = Math.min(48, usableH * 0.18);
+    let nextX = curPan.x;
+    let nextY = curPan.y;
+    if (screenX < marginX) nextX += marginX - screenX;
+    else if (screenX > vpW - marginX) nextX -= screenX - (vpW - marginX);
+    if (screenY < marginY) nextY += marginY - screenY;
+    else if (screenY > usableH - marginY) nextY -= screenY - (usableH - marginY);
+    if (nextX !== curPan.x || nextY !== curPan.y) {
+      const clamped = clampTouchPan(nextX, nextY, zoom, bottomInset);
+      if (clamped.x !== curPan.x || clamped.y !== curPan.y) {
+        touchPanRef.current = clamped;
+        setTouchPan(clamped);
+      }
+    }
   };
 
   const handleToggleTouchMode = () => {
@@ -2254,14 +2304,99 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     setTouchPan({ x: 0, y: 0 });
   };
 
-  const applyTouchZoomLevel = (rawZoom: number) => {
+  const applyTouchZoomLevel = (rawZoom: number, anchorNorm?: { x: number; y: number }) => {
+    const prevZoom = touchZoomRef.current;
     const clampedZoom = rawZoom < 1.04 ? 1 : Math.min(4, Math.round(rawZoom * 100) / 100);
-    const nextPan = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, clampedZoom);
+    let targetPanX = touchPanRef.current.x;
+    let targetPanY = touchPanRef.current.y;
+    if (clampedZoom <= 1.01) {
+      targetPanX = 0;
+      targetPanY = 0;
+    } else if (prevZoom <= 1.04) {
+      // Zooming in from 100%: center on the active cursor/tap position instead of dead center
+      const pt = anchorNorm ?? trackpadCursorRef.current;
+      const canvas = canvasRef.current;
+      if (canvas && canvas.offsetWidth > 0 && canvas.offsetHeight > 0) {
+        targetPanX = -(pt.x - 0.5) * canvas.offsetWidth * clampedZoom;
+        targetPanY = -(pt.y - 0.5) * canvas.offsetHeight * clampedZoom;
+      }
+    } else {
+      const ratio = clampedZoom / Math.max(1, prevZoom);
+      targetPanX = touchPanRef.current.x * ratio;
+      targetPanY = touchPanRef.current.y * ratio;
+    }
+    const nextPan = clampTouchPan(targetPanX, targetPanY, clampedZoom);
     touchZoomRef.current = clampedZoom;
     touchPanRef.current = nextPan;
     setTouchZoom(clampedZoom);
     setTouchPan(nextPan);
   };
+
+  // Focus the zoomed canvas onto the active remote input cursor right above the 38px mobile keyboard bar
+  const focusViewportOnCursorForKeyboard = () => {
+    if (!touchKeyboardOpenRef.current || kbdUserAdjustedPanRef.current) return;
+    const vp = viewportRef.current;
+    const canvas = canvasRef.current;
+    if (!vp || !canvas || canvas.offsetWidth <= 0 || canvas.offsetHeight <= 0) return;
+    const vpW = vp.clientWidth;
+    const vpH = vp.clientHeight;
+    const baseW = canvas.offsetWidth;
+    const baseH = canvas.offsetHeight;
+    const preZoom = preKeyboardViewRef.current.active ? preKeyboardViewRef.current.zoom : touchZoomRef.current;
+    const fillWidthZoom = (vpW * 0.96) / Math.max(120, baseW);
+    const desiredZoom = Math.min(2.6, Math.max(preZoom, fillWidthZoom, 1.55));
+    const clampedZoom = Math.round(desiredZoom * 100) / 100;
+    const pt = trackpadCursorRef.current;
+    const targetOffsetY = -Math.min(22, vpH * 0.14);
+    const rawPanX = -(pt.x - 0.5) * baseW * clampedZoom;
+    const rawPanY = targetOffsetY - (pt.y - 0.5) * baseH * clampedZoom;
+    const nextPan = clampTouchPan(rawPanX, rawPanY, clampedZoom, 44);
+    touchZoomRef.current = clampedZoom;
+    touchPanRef.current = nextPan;
+    setTouchZoom(clampedZoom);
+    setTouchPan(nextPan);
+  };
+
+  const handleTouchKeyboardOpenChange = (open: boolean) => {
+    touchKeyboardOpenRef.current = open;
+    setTouchKeyboardOpen(open);
+    if (open) {
+      if (!preKeyboardViewRef.current.active) {
+        preKeyboardViewRef.current = {
+          active: true,
+          zoom: touchZoomRef.current,
+          pan: { ...touchPanRef.current },
+        };
+      }
+      kbdUserAdjustedPanRef.current = false;
+      window.setTimeout(() => focusViewportOnCursorForKeyboard(), 120);
+      window.setTimeout(() => focusViewportOnCursorForKeyboard(), 340);
+    } else if (preKeyboardViewRef.current.active) {
+      const saved = preKeyboardViewRef.current;
+      preKeyboardViewRef.current = { active: false, zoom: 1, pan: { x: 0, y: 0 } };
+      kbdUserAdjustedPanRef.current = false;
+      window.setTimeout(() => {
+        const restoredPan = clampTouchPan(saved.pan.x, saved.pan.y, saved.zoom, 0);
+        touchZoomRef.current = saved.zoom;
+        touchPanRef.current = restoredPan;
+        setTouchZoom(saved.zoom);
+        setTouchPan(restoredPan);
+      }, 140);
+    }
+  };
+
+  useEffect(() => {
+    if (!touchKeyboardOpen) return;
+    const onResize = () => {
+      window.requestAnimationFrame(() => focusViewportOnCursorForKeyboard());
+    };
+    window.visualViewport?.addEventListener('resize', onResize);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [touchKeyboardOpen]);
 
   const handleCycleTouchZoom = () => {
     const cur = touchZoomRef.current;
@@ -2362,14 +2497,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         sessionRef.current.sendInput({ kind: 'mouse_up', button: 0, x: pt.x, y: pt.y });
         g.draggingLeft = false;
       }
+      g.panningCanvas = false;
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
       g.mode = 'two';
       g.pinchStartDist = Math.max(10, dist);
       g.pinchStartZoom = touchZoomRef.current;
-      g.twoLastMidX = (t0.clientX + t1.clientX) / 2;
-      g.twoLastMidY = (t0.clientY + t1.clientY) / 2;
+      g.twoStartMidX = midX;
+      g.twoStartMidY = midY;
+      g.twoLastMidX = midX;
+      g.twoLastMidY = midY;
+      g.twoIntent = 'undecided';
       g.twoMoved = false;
       g.twoStartAt = now;
       return;
@@ -2384,6 +2525,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     g.lastY = t.clientY;
     g.startAt = now;
     g.moved = false;
+    g.panningCanvas = false;
     g.longPressFired = false;
 
     if (touchModeRef.current === 'trackpad') {
@@ -2396,27 +2538,39 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         g.draggingLeft = false;
       }
     } else {
-      // Direct mode: sync cursor to touch point and arm 450ms long-press right-click
+      // Direct mode: double-tap-and-hold drags remote left button even when zoomed;
+      // single finger drag pans the zoomed canvas (natural photo-viewer feel), while tap clicks accurately!
       const norm = computeNormalizedFromClient(t.clientX, t.clientY);
-      trackpadCursorRef.current = norm;
-      setTrackpadCursor(norm);
-      lastMouseNormRef.current = { x: norm.x, y: norm.y, onCanvas: true };
-      sessionRef.current.sendInput({ kind: 'mouse_move', x: norm.x, y: norm.y });
-      g.draggingLeft = false;
-      const startClientX = t.clientX;
-      const startClientY = t.clientY;
-      g.longPressTimer = window.setTimeout(() => {
-        if (g.mode !== 'one' || g.moved || !sessionRef.current) return;
-        g.longPressFired = true;
-        const p = computeNormalizedFromClient(startClientX, startClientY);
-        sessionRef.current.sendInput({ kind: 'mouse_down', button: 2, x: p.x, y: p.y });
-        sessionRef.current.sendInput({ kind: 'mouse_up', button: 2, x: p.x, y: p.y });
-        const vpRect = viewportRef.current?.getBoundingClientRect();
-        if (vpRect) {
-          setLongPressRing({ x: startClientX - vpRect.left, y: startClientY - vpRect.top });
-          window.setTimeout(() => setLongPressRing(null), 420);
+      if (now - g.lastTapAt < 280 && touchZoomRef.current > 1.04) {
+        trackpadCursorRef.current = norm;
+        setTrackpadCursor(norm);
+        lastMouseNormRef.current = { x: norm.x, y: norm.y, onCanvas: true };
+        sessionRef.current.sendInput({ kind: 'mouse_move', x: norm.x, y: norm.y });
+        sessionRef.current.sendInput({ kind: 'mouse_down', button: 0, x: norm.x, y: norm.y });
+        g.draggingLeft = true;
+      } else {
+        g.draggingLeft = false;
+        if (touchZoomRef.current <= 1.04) {
+          trackpadCursorRef.current = norm;
+          setTrackpadCursor(norm);
+          lastMouseNormRef.current = { x: norm.x, y: norm.y, onCanvas: true };
+          sessionRef.current.sendInput({ kind: 'mouse_move', x: norm.x, y: norm.y });
         }
-      }, 450);
+        const startClientX = t.clientX;
+        const startClientY = t.clientY;
+        g.longPressTimer = window.setTimeout(() => {
+          if (g.mode !== 'one' || g.moved || g.panningCanvas || !sessionRef.current) return;
+          g.longPressFired = true;
+          const p = computeNormalizedFromClient(startClientX, startClientY);
+          sessionRef.current.sendInput({ kind: 'mouse_down', button: 2, x: p.x, y: p.y });
+          sessionRef.current.sendInput({ kind: 'mouse_up', button: 2, x: p.x, y: p.y });
+          const vpRect = viewportRef.current?.getBoundingClientRect();
+          if (vpRect) {
+            setLongPressRing({ x: startClientX - vpRect.left, y: startClientY - vpRect.top });
+            window.setTimeout(() => setLongPressRing(null), 420);
+          }
+        }, 450);
+      }
     }
   };
 
@@ -2432,22 +2586,54 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       const midY = (t0.clientY + t1.clientY) / 2;
       const dx = midX - g.twoLastMidX;
       const dy = midY - g.twoLastMidY;
-      if (Math.hypot(dx, dy) > 4 || Math.abs(dist - g.pinchStartDist) > 10) {
+      const distDelta = Math.abs(dist - g.pinchStartDist);
+      const midTravel = Math.hypot(midX - g.twoStartMidX, midY - g.twoStartMidY);
+      if (Math.hypot(dx, dy) > 4 || distDelta > 10) {
         g.twoMoved = true;
       }
 
-      const pinchRatio = dist / Math.max(10, g.pinchStartDist);
-      const pinchChanged = Math.abs(pinchRatio - 1) > 0.08;
-      if (pinchChanged || touchZoomRef.current > 1.02) {
+      // Disambiguate pure 2-finger pan vs intentional pinch zoom vs 1x remote scroll wheel
+      if (g.twoIntent === 'undecided') {
+        if (distDelta > 16 && distDelta > midTravel * 0.7) {
+          g.twoIntent = 'pinch';
+        } else if (midTravel > 12) {
+          g.twoIntent = touchZoomRef.current > 1.04 ? 'pan' : 'scroll';
+        }
+      } else if (g.twoIntent === 'pan' && distDelta > 42) {
+        g.twoIntent = 'pinch';
+        g.pinchStartDist = Math.max(10, dist);
+        g.pinchStartZoom = touchZoomRef.current;
+      }
+
+      if (g.twoIntent === 'pinch') {
+        if (touchKeyboardOpenRef.current) kbdUserAdjustedPanRef.current = true;
+        const prevZoom = touchZoomRef.current;
+        const pinchRatio = dist / Math.max(10, g.pinchStartDist);
         const nextZoom = Math.max(1, Math.min(4, g.pinchStartZoom * pinchRatio));
         const clampedZoom = nextZoom < 1.04 ? 1 : nextZoom;
-        const nextPan = clampTouchPan(touchPanRef.current.x + dx, touchPanRef.current.y + dy, clampedZoom);
+        // Anchor zoom smoothly around the midpoint between both fingers
+        const vpRect = viewportRef.current?.getBoundingClientRect();
+        const midOffX = vpRect ? g.twoLastMidX - (vpRect.left + vpRect.width / 2) : 0;
+        const midOffY = vpRect ? g.twoLastMidY - (vpRect.top + vpRect.height / 2) : 0;
+        const scaleFactor = clampedZoom / Math.max(1, prevZoom);
+        const rawPanX = midOffX + dx - (midOffX - touchPanRef.current.x) * scaleFactor;
+        const rawPanY = midOffY + dy - (midOffY - touchPanRef.current.y) * scaleFactor;
+        const nextPan = clampTouchPan(rawPanX, rawPanY, clampedZoom);
         touchZoomRef.current = clampedZoom;
         touchPanRef.current = nextPan;
         setTouchZoom(clampedZoom);
         setTouchPan(nextPan);
-      } else if (Math.abs(dy) >= 2) {
-        // Two-finger vertical drag at 1x zoom -> smooth remote scroll wheel
+      } else if (g.twoIntent === 'pan') {
+        if (touchKeyboardOpenRef.current) kbdUserAdjustedPanRef.current = true;
+        const nextPan = clampTouchPan(
+          touchPanRef.current.x + dx,
+          touchPanRef.current.y + dy,
+          touchZoomRef.current
+        );
+        touchPanRef.current = nextPan;
+        setTouchPan(nextPan);
+      } else if (g.twoIntent === 'scroll' && (Math.abs(dy) >= 2 || Math.abs(dx) >= 2)) {
+        // Two-finger drag at 1x zoom -> smooth remote scroll wheel
         sessionRef.current.sendInput({ kind: 'mouse_wheel', dx: -dx * 2, dy: -dy * 2.5 });
       }
       g.twoLastMidX = midX;
@@ -2479,12 +2665,29 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       trackpadCursorRef.current = { x: nx, y: ny };
       setTrackpadCursor({ x: nx, y: ny });
       lastMouseNormRef.current = { x: nx, y: ny, onCanvas: true };
+      autoPanForTrackpadCursor(nx, ny);
       const now = performance.now();
       if (now - lastMoveTsRef.current >= 14) {
         lastMoveTsRef.current = now;
         sessionRef.current.sendInput({ kind: 'mouse_move', x: nx, y: ny });
       }
     } else if (!g.longPressFired) {
+      // Direct mode when zoomed: single-finger drag smoothly pans the viewport (unless double-tap dragging!)
+      if (!g.draggingLeft && touchZoomRef.current > 1.04) {
+        if (g.moved || g.panningCanvas) {
+          g.panningCanvas = true;
+          if (touchKeyboardOpenRef.current) kbdUserAdjustedPanRef.current = true;
+          const nextPan = clampTouchPan(
+            touchPanRef.current.x + dx,
+            touchPanRef.current.y + dy,
+            touchZoomRef.current
+          );
+          touchPanRef.current = nextPan;
+          setTouchPan(nextPan);
+        }
+        return;
+      }
+
       const norm = computeNormalizedFromClient(t.clientX, t.clientY);
       if (g.moved && !g.draggingLeft) {
         const startNorm = computeNormalizedFromClient(g.startX, g.startY);
@@ -2519,7 +2722,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           const pt = trackpadCursorRef.current;
           sess.sendInput({ kind: 'mouse_up', button: 0, x: pt.x, y: pt.y });
           g.draggingLeft = false;
-        } else if (!g.moved && !g.longPressFired && now - g.startAt < 320) {
+        } else if (!g.moved && !g.panningCanvas && !g.longPressFired && now - g.startAt < 320) {
           void syncLocalClipboardToRemote(false);
           const pt =
             touchModeRef.current === 'trackpad'
@@ -2535,6 +2738,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       }
       g.mode = 'none';
       g.moved = false;
+      g.panningCanvas = false;
+      g.twoIntent = 'undecided';
       g.longPressFired = false;
     }
   };
@@ -3703,10 +3908,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     refocusDesktop();
   };
 
+  const mobileKbdCompact = Boolean(mobileShell && touchKeyboardOpen && tab.activeView === 'desktop');
+
   return (
     <div
       ref={rootRef}
-      className={`workspace-root ${isFloatingFs ? 'floating-fs-active' : ''}`}
+      className={`workspace-root ${isFloatingFs ? 'floating-fs-active' : ''} ${mobileKbdCompact ? 'mobile-kbd-compact' : ''}`}
       style={{ display: visible ? 'flex' : 'none' }}
     >
       {isFloatingFs && (
@@ -4779,6 +4986,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               onSendInput={(ev) => sessionRef.current?.sendInput(ev)}
               onRightClick={handleTouchRightClick}
               onPasteSync={handleTouchPasteSync}
+              onKeyboardOpenChange={handleTouchKeyboardOpenChange}
             />
           )}
         </div>

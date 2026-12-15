@@ -10231,6 +10231,147 @@ body.fleet-reordering * {
   margin: 0 auto;
 }
 
+.touch-dock.kbd-active {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  max-width: none;
+  z-index: 105;
+}
+
+/* Hide top session toolbar temporarily while typing on a phone so remote desktop gets maximum vertical room */
+.workspace-root.mobile-kbd-compact .session-toolbar {
+  display: none !important;
+}
+
+/* Ultra-slim 40px single-row mobile keyboard bar (always mounted so focus() runs synchronously inside user tap) */
+.touch-kbd-bar.closed {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.touch-kbd-bar.open {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 40px;
+  padding: 4px max(6px, env(safe-area-inset-right, 0px)) 4px max(6px, env(safe-area-inset-left, 0px));
+  background: rgba(11, 17, 32, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.touch-kbd-mode {
+  flex-shrink: 0;
+  width: 38px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.88);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.touch-kbd-mode.draft {
+  background: rgba(59, 130, 246, 0.28);
+  border-color: rgba(96, 165, 250, 0.55);
+  color: #dbeafe;
+}
+
+.touch-kbd-input {
+  flex: 1;
+  min-width: 88px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: rgba(2, 6, 23, 0.86);
+  color: #f8fafc;
+  font-size: 13px;
+  font-family: inherit;
+  line-height: 30px;
+  outline: none;
+}
+
+.touch-kbd-input:focus {
+  border-color: rgba(96, 165, 250, 0.65);
+}
+
+.touch-kbd-input::placeholder {
+  color: rgba(148, 163, 184, 0.72);
+  font-size: 12px;
+}
+
+.touch-kbd-btn {
+  flex-shrink: 0;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.86);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 7px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.touch-kbd-btn.icon {
+  width: 30px;
+  padding: 0;
+}
+
+.touch-kbd-btn.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 0 6px;
+  min-width: 30px;
+}
+
+.touch-kbd-btn.active {
+  background: rgba(59, 130, 246, 0.34);
+  border-color: rgba(96, 165, 250, 0.65);
+  color: #ffffff;
+}
+
+.touch-kbd-btn.send {
+  background: #2563eb;
+  border-color: #60a5fa;
+  color: #ffffff;
+  padding: 0 9px;
+}
+
+.touch-kbd-btn.dismiss {
+  background: rgba(51, 65, 85, 0.76);
+  color: #cbd5e1;
+}
+
+.touch-kbd-btn:active {
+  transform: scale(0.94);
+}
+
 .touch-dock-orb {
   position: relative;
   width: 42px;

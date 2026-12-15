@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -8,6 +8,8 @@ import {
   ChevronUp,
   ClipboardPaste,
   Copy,
+  CornerDownLeft,
+  Delete,
   Hand,
   Keyboard,
   Minimize2,
@@ -15,6 +17,7 @@ import {
   MousePointerClick,
   RotateCcw,
   RotateCw,
+  Send,
   SlidersHorizontal,
   ZoomIn,
   ZoomOut,
@@ -37,6 +40,7 @@ interface TouchControlBarProps {
   onSendInput: (ev: InputEvent) => void;
   onRightClick: () => void;
   onPasteSync: () => void;
+  onKeyboardOpenChange?: (open: boolean) => void;
 }
 
 export const TouchControlBar: React.FC<TouchControlBarProps> = ({
@@ -53,15 +57,43 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
   onSendInput,
   onRightClick,
   onPasteSync,
+  onKeyboardOpenChange,
 }) => {
   const [dockState, setDockState] = useState<'orb' | 'mini' | 'expanded'>('mini');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [inputMode, setInputMode] = useState<'live' | 'draft'>('live');
+  const [inputValue, setInputValue] = useState('');
+  const [lastSentHint, setLastSentHint] = useState('');
   const [stickyCtrl, setStickyCtrl] = useState(false);
   const [stickyAlt, setStickyAlt] = useState(false);
   const [stickyShift, setStickyShift] = useState(false);
   const [stickyMeta, setStickyMeta] = useState(false);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
+  const lastCompCommitRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const sentHintTimerRef = useRef<number | null>(null);
+  const bsRepeatDelayRef = useRef<number | null>(null);
+  const bsRepeatIntervalRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (sentHintTimerRef.current) window.clearTimeout(sentHintTimerRef.current);
+      if (bsRepeatDelayRef.current) window.clearTimeout(bsRepeatDelayRef.current);
+      if (bsRepeatIntervalRef.current) window.clearInterval(bsRepeatIntervalRef.current);
+    };
+  }, []);
+
+  const flashSentHint = (text: string) => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const clipped = clean.length > 14 ? `${clean.slice(0, 14)}…` : clean;
+    setLastSentHint(`已发: ${clipped}`);
+    if (sentHintTimerRef.current) window.clearTimeout(sentHintTimerRef.current);
+    sentHintTimerRef.current = window.setTimeout(() => {
+      setLastSentHint('');
+      sentHintTimerRef.current = null;
+    }, 2400);
+  };
 
   const consumeModifiers = () => {
     const mods = {
@@ -111,12 +143,29 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
     }
   };
 
+  const setKeyboardState = (open: boolean) => {
+    setKeyboardOpen((prev) => {
+      if (prev !== open) onKeyboardOpenChange?.(open);
+      return open;
+    });
+  };
+
   const openSoftKeyboard = () => {
-    setDockState('expanded');
-    setKeyboardOpen(true);
+    // Never expand the tall 4-row dock on top of the Android soft keyboard:
+    // show only the ultra-slim 38px single-row keyboard bar and focus synchronously inside the click gesture.
+    if (dockState === 'expanded') setDockState('mini');
+    setKeyboardState(true);
+    mobileInputRef.current?.focus({ preventScroll: true });
     window.setTimeout(() => {
       mobileInputRef.current?.focus({ preventScroll: true });
-    }, 20);
+    }, 30);
+  };
+
+  const closeSoftKeyboard = () => {
+    stopBackspaceRepeat();
+    composingRef.current = false;
+    mobileInputRef.current?.blur();
+    setKeyboardState(false);
   };
 
   const hasStickyMods = stickyCtrl || stickyAlt || stickyShift || stickyMeta;
@@ -135,10 +184,72 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
       }
     }
     onSendInput({ kind: 'text_commit', text });
+    flashSentHint(text);
+  };
+
+  const flushDraftText = (alsoEnter = false) => {
+    const val = inputValue;
+    if (val) {
+      commitMobileText(val);
+      setInputValue('');
+      if (mobileInputRef.current) mobileInputRef.current.value = '';
+      if (alsoEnter) {
+        window.setTimeout(() => tapKey('Enter', 'Enter'), 20);
+      }
+    } else if (alsoEnter) {
+      tapKey('Enter', 'Enter');
+    }
+  };
+
+  const stopBackspaceRepeat = () => {
+    if (bsRepeatDelayRef.current) {
+      window.clearTimeout(bsRepeatDelayRef.current);
+      bsRepeatDelayRef.current = null;
+    }
+    if (bsRepeatIntervalRef.current) {
+      window.clearInterval(bsRepeatIntervalRef.current);
+      bsRepeatIntervalRef.current = null;
+    }
+  };
+
+  const startBackspaceRepeat = () => {
+    stopBackspaceRepeat();
+    if (inputMode === 'draft' && inputValue.length > 0) {
+      setInputValue((prev) => prev.slice(0, -1));
+      return;
+    }
+    tapKey('Backspace', 'Backspace');
+    bsRepeatDelayRef.current = window.setTimeout(() => {
+      bsRepeatIntervalRef.current = window.setInterval(() => {
+        tapKey('Backspace', 'Backspace');
+      }, 75);
+    }, 360);
   };
 
   const handleMobileKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (composingRef.current || e.nativeEvent.isComposing) return;
+
+    if (inputMode === 'draft') {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        flushDraftText(false);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        tapKey('Escape', 'Escape');
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        tapKey('Tab', 'Tab');
+      } else if (e.key === 'Backspace' && inputValue.length === 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        tapKey('Backspace', 'Backspace');
+      }
+      return;
+    }
+
     const specialMap: Record<string, [string, string]> = {
       Backspace: ['Backspace', 'Backspace'],
       Enter: ['Enter', 'Enter'],
@@ -158,48 +269,187 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
     }
   };
 
+  const keepInputFocus = (e: React.MouseEvent | React.PointerEvent) => {
+    e.preventDefault();
+  };
+
   return (
     <div
-      className={`touch-dock ${dockState}`}
+      className={`touch-dock ${keyboardOpen ? 'kbd-active' : dockState}`}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
       onTouchEnd={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      {/* Hidden soft-keyboard IME input bridge for Android Chinese / English typing */}
-      <input
-        ref={mobileInputRef}
-        type="text"
-        className="touch-ime-hidden-input"
-        aria-label="移动端远程键盘输入"
-        autoCapitalize="off"
-        autoCorrect="off"
-        autoComplete="off"
-        spellCheck={false}
-        onFocus={() => setKeyboardOpen(true)}
-        onBlur={() => {
-          composingRef.current = false;
-          setKeyboardOpen(false);
-        }}
-        onCompositionStart={() => {
-          composingRef.current = true;
-        }}
-        onCompositionEnd={(e) => {
-          composingRef.current = false;
-          const txt = e.data || e.currentTarget.value;
-          e.currentTarget.value = '';
-          if (txt) commitMobileText(txt);
-        }}
-        onChange={(e) => {
-          if (composingRef.current) return;
-          const txt = e.currentTarget.value;
-          e.currentTarget.value = '';
-          if (txt) commitMobileText(txt);
-        }}
-        onKeyDown={handleMobileKeyDown}
-      />
+      {/* Ultra-slim 38px single-row keyboard bar: always mounted (hidden when closed) so focus() is synchronous inside click */}
+      <div className={`touch-kbd-bar ${keyboardOpen ? 'open' : 'closed'}`}>
+        <button
+          type="button"
+          className={`touch-kbd-mode ${inputMode === 'draft' ? 'draft' : ''}`}
+          onMouseDown={keepInputFocus}
+          onClick={() => {
+            const next = inputMode === 'live' ? 'draft' : 'live';
+            if (next === 'live' && inputValue) {
+              commitMobileText(inputValue);
+              setInputValue('');
+            }
+            setInputMode(next);
+            mobileInputRef.current?.focus({ preventScroll: true });
+          }}
+          title={inputMode === 'live' ? '当前：实时直发（点此切为整句草稿模式）' : '当前：整句草稿模式（打完点发送，点此切回实时直发）'}
+        >
+          {inputMode === 'live' ? '直发' : '草稿'}
+        </button>
 
-      {dockState === 'orb' ? (
+        <input
+          ref={mobileInputRef}
+          type="text"
+          className="touch-kbd-input"
+          aria-label="移动端远程键盘输入"
+          enterKeyHint={inputMode === 'draft' ? 'send' : 'enter'}
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          value={inputValue}
+          placeholder={
+            inputMode === 'draft'
+              ? '输入整句后点发送…'
+              : lastSentHint || '打字实时发往远程…'
+          }
+          onFocus={() => setKeyboardState(true)}
+          onBlur={() => {
+            stopBackspaceRepeat();
+            composingRef.current = false;
+            setKeyboardState(false);
+          }}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            const txt = e.data || e.currentTarget.value;
+            if (inputMode === 'live') {
+              setInputValue('');
+              e.currentTarget.value = '';
+              if (txt) {
+                lastCompCommitRef.current = { text: txt, at: performance.now() };
+                commitMobileText(txt);
+              }
+            } else {
+              setInputValue(e.currentTarget.value);
+            }
+          }}
+          onChange={(e) => {
+            const val = e.currentTarget.value;
+            if (inputMode === 'draft' || composingRef.current) {
+              setInputValue(val);
+              return;
+            }
+            setInputValue('');
+            e.currentTarget.value = '';
+            if (
+              val &&
+              !(val === lastCompCommitRef.current.text && performance.now() - lastCompCommitRef.current.at < 80)
+            ) {
+              commitMobileText(val);
+            }
+          }}
+          onKeyDown={handleMobileKeyDown}
+        />
+
+        {inputMode === 'draft' && inputValue.length > 0 ? (
+          <button
+            type="button"
+            className="touch-kbd-btn send"
+            onMouseDown={keepInputFocus}
+            onClick={() => flushDraftText(false)}
+            title="发送整句到远程光标处"
+          >
+            <Send size={13} />
+            <span>发送</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="touch-kbd-btn icon"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              startBackspaceRepeat();
+            }}
+            onMouseUp={stopBackspaceRepeat}
+            onMouseLeave={stopBackspaceRepeat}
+            onTouchStart={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              startBackspaceRepeat();
+            }}
+            onTouchEnd={(e) => {
+              e.stopPropagation();
+              stopBackspaceRepeat();
+            }}
+            onTouchCancel={stopBackspaceRepeat}
+            title="退格删除（长按连删）"
+            aria-label="退格"
+          >
+            <Delete size={14} />
+          </button>
+        )}
+
+        <button
+          type="button"
+          className="touch-kbd-btn icon"
+          onMouseDown={keepInputFocus}
+          onClick={() => (inputMode === 'draft' && inputValue ? flushDraftText(true) : tapKey('Enter', 'Enter'))}
+          title="发送回车键"
+          aria-label="回车"
+        >
+          <CornerDownLeft size={14} />
+        </button>
+
+        <button
+          type="button"
+          className="touch-kbd-btn mono"
+          onMouseDown={keepInputFocus}
+          onClick={() => tapKey('Escape', 'Escape')}
+          title="Esc"
+        >
+          Esc
+        </button>
+
+        <button
+          type="button"
+          className="touch-kbd-btn mono"
+          onMouseDown={keepInputFocus}
+          onClick={() => tapKey('Tab', 'Tab')}
+          title="Tab"
+        >
+          Tab
+        </button>
+
+        <button
+          type="button"
+          className={`touch-kbd-btn mono ${stickyCtrl ? 'active' : ''}`}
+          onMouseDown={keepInputFocus}
+          onClick={() => setStickyCtrl((v) => !v)}
+          title="粘滞 Ctrl 修饰键"
+        >
+          Ctrl
+        </button>
+
+        <button
+          type="button"
+          className="touch-kbd-btn icon dismiss"
+          onMouseDown={keepInputFocus}
+          onClick={closeSoftKeyboard}
+          title="收起键盘并恢复完整视野"
+          aria-label="收起键盘"
+        >
+          <ChevronDown size={15} />
+        </button>
+      </div>
+
+      {!keyboardOpen && (dockState === 'orb' ? (
         <button
           type="button"
           className={`touch-dock-orb ${touchZoom > 1.04 || isLandscape ? 'accented' : ''}`}
@@ -236,7 +486,11 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
             type="button"
             className="touch-pill-btn"
             onClick={onToggleTouchMode}
-            title={touchMode === 'trackpad' ? '当前：触控板指针模式，点击切换为直触' : '当前：直触模式，点击切换为触控板'}
+            title={
+              touchMode === 'trackpad'
+                ? '当前：触控板（放大后光标贴边自动跟随），点击切为直触'
+                : '当前：直触（放大后单指拖动画布，轻点点击），点击切为触控板'
+            }
           >
             {touchMode === 'trackpad' ? <MousePointer2 size={13} /> : <Hand size={13} />}
             <span>{touchMode === 'trackpad' ? '触控板' : '直触'}</span>
@@ -245,7 +499,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
             type="button"
             className="touch-pill-btn icon-only"
             onClick={openSoftKeyboard}
-            title="呼出手机键盘输入"
+            title="呼出极简键盘输入条"
           >
             <Keyboard size={14} />
           </button>
@@ -309,7 +563,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
             </button>
             <button
               type="button"
-              className={`touch-key-btn ${keyboardOpen ? 'active' : ''}`}
+              className="touch-key-btn"
               onClick={openSoftKeyboard}
             >
               <Keyboard size={13} />
@@ -427,7 +681,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
             </button>
           </div>
         </div>
-      )}
+      ))}
     </div>
   );
 };
