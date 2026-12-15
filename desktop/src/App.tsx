@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Monitor, PanelLeftOpen, QrCode, Settings, Terminal, Wifi, X } from 'lucide-react';
+import { ArrowLeft, Globe, Layers, LayoutGrid, Monitor, PanelLeftOpen, QrCode, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from './lib/protocol';
 import {
   AgentRenameOutcome,
@@ -61,7 +61,8 @@ import { FleetDashboard } from './components/FleetDashboard';
 import { VpsProviderModal } from './components/VpsProviderModal';
 import { QrPairingModal } from './components/QrPairingModal';
 import { mergePairingIntoSettings, MobilePairingPayload } from './lib/pairing';
-import { isAndroidNative, isCoarsePointerDevice, isNarrowViewport } from './lib/platform';
+import { isAndroidNative, isCoarsePointerDevice, isNarrowViewport, isPhoneShellViewport } from './lib/platform';
+import { isVersionOlder } from './lib/version';
 import {
   AddManualModal,
   DirectEndpointModal,
@@ -260,14 +261,15 @@ export const App: React.FC = () => {
   const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
   const [roleSwitchTarget, setRoleSwitchTarget] = useState<DeviceInfo | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
-  const [narrowScreen, setNarrowScreen] = useState(() => isNarrowViewport());
+  const [narrowScreen, setNarrowScreen] = useState(() => isPhoneShellViewport());
+  const [mobilePage, setMobilePage] = useState<'hosts' | 'fleet' | 'settings' | 'session'>('hosts');
   const [sidebarHidden, setSidebarHidden] = useState(() => isNarrowViewport() && !isAndroidNative());
   const isAndroid = isAndroidNative();
   const isTouchEnv = isCoarsePointerDevice();
 
   useEffect(() => {
     const onResize = () => {
-      const nextNarrow = isNarrowViewport();
+      const nextNarrow = isPhoneShellViewport();
       setNarrowScreen((prev) => {
         if (prev !== nextNarrow && nextNarrow) {
           setSidebarHidden(true);
@@ -1861,7 +1863,11 @@ export const App: React.FC = () => {
       }
       setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
-      if (isNarrowViewport()) setSidebarHidden(true);
+      if (isPhoneShellViewport()) {
+        setMobilePage('session');
+        setSettingsModalTab(null);
+        setSidebarHidden(true);
+      }
       return;
     }
 
@@ -1878,7 +1884,9 @@ export const App: React.FC = () => {
     setTabs((prev) => [...prev, newTab]);
     setShowFleetDashboard(false);
     setActiveTabId(newTab.tabId);
-    if (isNarrowViewport()) {
+    if (isPhoneShellViewport()) {
+      setMobilePage('session');
+      setSettingsModalTab(null);
       setSidebarHidden(true);
     }
   };
@@ -1900,7 +1908,11 @@ export const App: React.FC = () => {
         }
         setShowFleetDashboard(false);
         setActiveTabId(anyExisting.tabId);
-        if (isNarrowViewport()) setSidebarHidden(true);
+        if (isPhoneShellViewport()) {
+          setMobilePage('session');
+          setSettingsModalTab(null);
+          setSidebarHidden(true);
+        }
         return;
       }
     }
@@ -1916,7 +1928,11 @@ export const App: React.FC = () => {
       }
       setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
-      if (isNarrowViewport()) setSidebarHidden(true);
+      if (isPhoneShellViewport()) {
+        setMobilePage('session');
+        setSettingsModalTab(null);
+        setSidebarHidden(true);
+      }
       return;
     }
     const perDeviceSecret = deviceSecrets[device.id] || device.access_secret || '';
@@ -2317,6 +2333,10 @@ export const App: React.FC = () => {
       const match = findSelfRelayEntry(list, device);
       setSettingsInitialRelayId(match?.id || null);
       setSettingsModalTab('relay');
+      if (isPhoneShellViewport()) {
+        setShowFleetDashboard(false);
+        setMobilePage('settings');
+      }
     },
     [settings.relays, settings.relayUrl, settings.relaySecret]
   );
@@ -2785,6 +2805,9 @@ export const App: React.FC = () => {
   const handleDisconnectAll = () => {
     setTabs([]);
     setActiveTabId(null);
+    if (isPhoneShellViewport()) {
+      setMobilePage('hosts');
+    }
     showScanHint('已断开全部主机连接', 2500);
   };
 
@@ -2833,89 +2856,120 @@ export const App: React.FC = () => {
 
   const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
   const hideTabBarInFs = windowFullscreen && !fullscreenBarPinned && activeTab?.activeView === 'desktop';
+  const mobileInSession = narrowScreen && mobilePage === 'session' && tabs.length > 0 && Boolean(activeTab);
+  const mobileShowHosts = narrowScreen && mobilePage === 'hosts';
+  const mobileShowFleet = narrowScreen && mobilePage === 'fleet';
+  const mobileShowSettings = narrowScreen && mobilePage === 'settings';
+  const showMobileBottomNav = narrowScreen && !mobileInSession && !windowFullscreen;
+
+  // If the last tab closes while in mobile session view, return cleanly to the Hosts home tab
+  useEffect(() => {
+    if (narrowScreen && mobilePage === 'session' && tabs.length === 0) {
+      setMobilePage('hosts');
+    }
+  }, [narrowScreen, mobilePage, tabs.length]);
+
+  const openSettingsSmart = useCallback((tab: SettingsTab = 'security', expandRelayId: string | null = null) => {
+    setSettingsInitialRelayId(expandRelayId);
+    setSettingsModalTab(tab);
+    if (isPhoneShellViewport()) {
+      setShowFleetDashboard(false);
+      setMobilePage('settings');
+      setSidebarHidden(true);
+    }
+  }, []);
+
+  const showMobileMultiTabBar = narrowScreen ? mobileInSession && tabs.length > 1 && !hideTabBarInFs : tabs.length > 0 && !hideTabBarInFs;
+  const effectiveFleetVisible = narrowScreen ? mobileShowFleet : showFleetDashboard;
 
   return (
     <div
-      className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''} ${narrowScreen ? 'is-mobile-narrow' : ''} ${isAndroid ? 'is-android' : ''} ${isTouchEnv ? 'is-touch' : ''}`}
+      className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''} ${narrowScreen ? 'is-mobile-narrow' : ''} ${showMobileBottomNav ? 'has-mobile-bottom-nav' : ''} ${isAndroid ? 'is-android' : ''} ${isTouchEnv ? 'is-touch' : ''}`}
     >
-      {narrowScreen && !sidebarHidden && (
-        <div
-          className="mobile-sidebar-scrim"
-          onClick={() => setSidebarHidden(true)}
-          aria-hidden="true"
+      {!narrowScreen || mobileShowHosts ? (
+        <Sidebar
+          isMac={isMac && !windowFullscreen}
+          collapsed={narrowScreen ? false : sidebarHidden}
+          mobileFullPage={narrowScreen && mobileShowHosts}
+          onOpenQrScan={() => setQrPairingMode('scan')}
+          appVersion={appVersion}
+          latestReleaseVersion={latestReleaseVersion}
+          liveAgentVersions={liveAgentVersions}
+          devices={allDevices}
+          savedSecretIds={deviceSecrets}
+          directEndpoints={directEndpoints}
+          hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
+          connectedDeviceIds={connectedDeviceIds}
+          lanReachableIds={lanReachableIds}
+          activeDeviceId={effectiveFleetVisible ? null : activeTab?.device.id || null}
+          activeRoutesByDevice={activeRoutesByDevice}
+          hasRelay={enabledRelays.length > 0}
+          enabledRelays={enabledRelays}
+          relayConnected={relayConnected}
+          relayOnlineCount={relayOnlineCount}
+          relayTotalCount={relayTotalCount}
+          relayStatusText={relayStatusText}
+          relayStatusTooltip={relayStatusTooltip}
+          scanningLan={scanningLan}
+          scanHint={scanHint}
+          onCollapse={() => setSidebarHidden(true)}
+          fleetActive={effectiveFleetVisible}
+          onToggleFleet={() => {
+            if (isPhoneShellViewport()) {
+              setMobilePage((p) => (p === 'fleet' ? 'hosts' : 'fleet'));
+              setShowFleetDashboard((v) => !v);
+            } else {
+              setShowFleetDashboard((v) => !v);
+            }
+          }}
+          onScanLan={() => void scanLan()}
+          onOpenSettings={(tab = 'security') => openSettingsSmart(tab, null)}
+          onOpenAddManual={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}
+          onOpenAddUnraid={() => setAddManualMode('unraid')}
+          onConnect={handleConnect}
+          onSwitchRoute={handleSwitchRoute}
+          onDisconnectDevice={handleDisconnectDevice}
+          onDisconnectAll={handleDisconnectAll}
+          onEditSecret={handleEditDeviceSecret}
+          onEditDirectEndpoint={(dev) => setDirectEndpointTarget(dev)}
+          onRenameDevice={(dev) => setRenameTarget(dev)}
+          onSwitchRelayRole={(dev) => setRoleSwitchTarget(dev)}
+          onConfigureRelayScope={handleConfigureRelayScope}
+          onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
+          onOpenRDP={(dev) => void handleOpenRDP(dev)}
+          onRemoveManual={removeManualDevice}
+          onRequestRemoveDevice={(dev) => setRemoveTarget(dev)}
         />
-      )}
-      <Sidebar
-        isMac={isMac && !windowFullscreen}
-        collapsed={sidebarHidden}
-        appVersion={appVersion}
-        latestReleaseVersion={latestReleaseVersion}
-        liveAgentVersions={liveAgentVersions}
-        devices={allDevices}
-        savedSecretIds={deviceSecrets}
-        directEndpoints={directEndpoints}
-        hasDefaultSecret={Boolean(settings.defaultAccessSecret.trim())}
-        connectedDeviceIds={connectedDeviceIds}
-        lanReachableIds={lanReachableIds}
-        activeDeviceId={showFleetDashboard ? null : activeTab?.device.id || null}
-        activeRoutesByDevice={activeRoutesByDevice}
-        hasRelay={enabledRelays.length > 0}
-        enabledRelays={enabledRelays}
-        relayConnected={relayConnected}
-        relayOnlineCount={relayOnlineCount}
-        relayTotalCount={relayTotalCount}
-        relayStatusText={relayStatusText}
-        relayStatusTooltip={relayStatusTooltip}
-        scanningLan={scanningLan}
-        scanHint={scanHint}
-        onCollapse={() => setSidebarHidden(true)}
-        fleetActive={showFleetDashboard}
-        onToggleFleet={() => {
-          setShowFleetDashboard((v) => !v);
-          if (isNarrowViewport()) setSidebarHidden(true);
-        }}
-        onScanLan={() => void scanLan()}
-        onOpenSettings={(tab = 'security') => {
-          if (isNarrowViewport()) setSidebarHidden(true);
-          setSettingsInitialRelayId(null);
-          setSettingsModalTab(tab);
-        }}
-        onOpenAddManual={() => {
-          if (isNarrowViewport()) setSidebarHidden(true);
-          setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan');
-        }}
-        onOpenAddUnraid={() => {
-          if (isNarrowViewport()) setSidebarHidden(true);
-          setAddManualMode('unraid');
-        }}
-        onConnect={handleConnect}
-        onSwitchRoute={handleSwitchRoute}
-        onDisconnectDevice={handleDisconnectDevice}
-        onDisconnectAll={handleDisconnectAll}
-        onEditSecret={handleEditDeviceSecret}
-        onEditDirectEndpoint={(dev) => setDirectEndpointTarget(dev)}
-        onRenameDevice={(dev) => setRenameTarget(dev)}
-        onSwitchRelayRole={(dev) => setRoleSwitchTarget(dev)}
-        onConfigureRelayScope={handleConfigureRelayScope}
-        onSyncRelaysToDevice={(dev) => void handleSyncRelaysToSingleDevice(dev)}
-        onOpenRDP={(dev) => void handleOpenRDP(dev)}
-        onRemoveManual={removeManualDevice}
-        onRequestRemoveDevice={(dev) => setRemoveTarget(dev)}
-      />
+      ) : null}
 
-      <main className="main-area">
-        {tabs.length > 0 && !hideTabBarInFs && (
+      <main
+        className="main-area"
+        style={narrowScreen && mobileShowHosts ? { display: 'none' } : undefined}
+      >
+        {showMobileMultiTabBar && (
           <div className={`tab-bar ${windowFullscreen ? 'no-drag' : ''} ${sidebarHidden && isMac && !windowFullscreen ? 'mac-inset-left' : ''}`}>
-            {sidebarHidden && (
+            {narrowScreen ? (
               <button
                 type="button"
                 className="btn btn-icon btn-sidebar-expand no-drag"
-                title="展开左侧设备边栏"
-                aria-label="展开左侧设备边栏"
-                onClick={() => setSidebarHidden(false)}
+                title="返回主机列表"
+                aria-label="返回主机列表"
+                onClick={() => setMobilePage('hosts')}
               >
-                <PanelLeftOpen size={14} />
+                <ArrowLeft size={14} />
               </button>
+            ) : (
+              sidebarHidden && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-sidebar-expand no-drag"
+                  title="展开左侧设备边栏"
+                  aria-label="展开左侧设备边栏"
+                  onClick={() => setSidebarHidden(false)}
+                >
+                  <PanelLeftOpen size={14} />
+                </button>
+              )
             )}
             {tabs.map((t) => {
               const tabLabel =
@@ -2933,11 +2987,12 @@ export const App: React.FC = () => {
               return (
                 <div
                   key={t.tabId}
-                  className={`tab-item ${!showFleetDashboard && t.tabId === activeTabId ? 'active' : ''}`}
+                  className={`tab-item ${!effectiveFleetVisible && t.tabId === activeTabId ? 'active' : ''}`}
                   title={tabTitle}
                   onClick={() => {
                     setShowFleetDashboard(false);
                     setActiveTabId(t.tabId);
+                    if (narrowScreen) setMobilePage('session');
                   }}
                 >
                   {t.routeMode === 'relay' ? <Globe size={13} /> : <Monitor size={13} />}
@@ -2961,24 +3016,55 @@ export const App: React.FC = () => {
 
         <div
           className="fleet-shell"
-          style={{ display: showFleetDashboard ? 'flex' : 'none' }}
+          style={{ display: effectiveFleetVisible ? 'flex' : 'none' }}
         >
           <FleetDashboard
-            visible={showFleetDashboard}
+            visible={effectiveFleetVisible}
             devices={allDevices}
             lanProbesById={lanProbesById}
             sidebarHidden={sidebarHidden}
+            hideMobileSidebarBtn={narrowScreen}
+            compactMobile={narrowScreen}
             isMac={isMac}
             isWindowFullscreen={windowFullscreen}
             onExpandSidebar={() => setSidebarHidden(false)}
             onSelectDevice={(dev, initialView) => handleConnect(dev, 'auto', undefined, initialView)}
-            onOpenUpdateSettings={() => setSettingsModalTab('update')}
+            onOpenUpdateSettings={() => openSettingsSmart('update', null)}
             onOpenVpsPanel={(dev) => setVpsPanelTarget(dev)}
             onPushProbeTargets={handlePushProbeTargets}
           />
         </div>
 
-        {!showFleetDashboard && tabs.length === 0 ? (
+        {mobileShowSettings && (
+          <SettingsModal
+            inlineMobile={true}
+            settings={settings}
+            initialTab={settingsModalTab || 'security'}
+            initialExpandedRelayId={settingsInitialRelayId}
+            latestReleaseVersion={latestReleaseVersion}
+            onLatestVersionFound={(v) => setLatestReleaseVersion(v)}
+            relayStatusById={relayStatusById}
+            connectedHosts={connectedDeviceSummaries}
+            hostRelayStatuses={hostRelayStatuses}
+            hostUpgradeTargets={hostUpgradeTargets}
+            onUpgradeHost={handleUpgradeSingleHost}
+            onSyncRelaysToHosts={handleSyncRelaysToHosts}
+            vaultSync={vaultSyncApi}
+            onOpenQrPairing={(mode) => setQrPairingMode(mode)}
+            hiddenDevices={hiddenDevices}
+            liveOnlineDeviceIds={liveOnlineDeviceIds}
+            onRestoreHiddenDevice={handleRestoreHiddenDevice}
+            onDeleteHiddenDevices={handleDeleteHiddenDevices}
+            onSave={saveSettings}
+            onClose={() => {
+              setSettingsModalTab(null);
+              setSettingsInitialRelayId(null);
+              setMobilePage('hosts');
+            }}
+          />
+        )}
+
+        {!narrowScreen && !effectiveFleetVisible && tabs.length === 0 ? (
           <div className="welcome">
             {sidebarHidden && (
               <div className={`welcome-topbar ${isMac && !windowFullscreen ? 'mac-inset-left' : ''}`}>
@@ -2995,7 +3081,7 @@ export const App: React.FC = () => {
                   type="button"
                   className="btn btn-icon no-drag"
                   title="偏好设置（密钥、键位与软件更新）"
-                  onClick={() => setSettingsModalTab('security')}
+                  onClick={() => openSettingsSmart('security', null)}
                 >
                   <Settings size={15} />
                 </button>
@@ -3036,7 +3122,7 @@ export const App: React.FC = () => {
                 <QrCode size={14} />
                 扫码快速同步
               </button>
-              <button className="btn" onClick={() => setSettingsModalTab('relay')}>
+              <button className="btn" onClick={() => openSettingsSmart('relay', null)}>
                 配置中转 VPS 与密钥
               </button>
               <button className="btn" onClick={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}>
@@ -3049,18 +3135,25 @@ export const App: React.FC = () => {
             <RemoteWorkspace
               key={t.tabId}
               tab={t}
-              visible={!showFleetDashboard && t.tabId === activeTabId}
+              visible={
+                narrowScreen
+                  ? mobileInSession && t.tabId === activeTabId
+                  : !effectiveFleetVisible && t.tabId === activeTabId
+              }
               isMac={isMac}
               isWindowFullscreen={windowFullscreen}
               fullscreenBarPinned={fullscreenBarPinned}
               onToggleFullscreenPin={() => setFullscreenBarPinned((v) => !v)}
               sidebarHidden={sidebarHidden}
               onToggleSidebar={() => setSidebarHidden((v) => !v)}
+              mobileShell={narrowScreen}
+              showMobileBackInToolbar={narrowScreen && tabs.length <= 1}
+              onMobileBackToHosts={() => setMobilePage('hosts')}
               appVersion={appVersion}
               latestReleaseVersion={latestReleaseVersion}
               onLatestVersionFound={(v) => setLatestReleaseVersion(v)}
               onAgentVersionChange={handleAgentVersionChange}
-              onOpenSettings={(tabName) => setSettingsModalTab(tabName)}
+              onOpenSettings={(tabName) => openSettingsSmart(tabName, null)}
               onEditSecret={handleEditDeviceSecret}
               onOpenVpsPanel={(dev) => setVpsPanelTarget(dev)}
               onDisconnect={() => closeTab(t.tabId)}
@@ -3074,7 +3167,70 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {settingsModalTab && (
+      {showMobileBottomNav && (
+        <nav className="mobile-bottom-nav" aria-label="主导航">
+          <button
+            type="button"
+            className={`mobile-nav-tab ${mobilePage === 'hosts' ? 'active' : ''}`}
+            onClick={() => {
+              setMobilePage('hosts');
+              setShowFleetDashboard(false);
+            }}
+          >
+            <Monitor size={19} />
+            <span>主机</span>
+          </button>
+
+          <button
+            type="button"
+            className={`mobile-nav-tab ${mobilePage === 'fleet' ? 'active' : ''}`}
+            onClick={() => {
+              setMobilePage('fleet');
+              setShowFleetDashboard(true);
+            }}
+          >
+            <LayoutGrid size={19} />
+            <span>大盘</span>
+          </button>
+
+          {tabs.length > 0 && (
+            <button
+              type="button"
+              className="mobile-nav-tab has-session"
+              onClick={() => {
+                setMobilePage('session');
+                setShowFleetDashboard(false);
+              }}
+            >
+              <span className="mobile-nav-icon-wrap">
+                <Layers size={19} />
+                <span className="mobile-nav-badge">{tabs.length}</span>
+              </span>
+              <span>会话</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`mobile-nav-tab ${mobilePage === 'settings' ? 'active' : ''}`}
+            onClick={() => {
+              setShowFleetDashboard(false);
+              setSettingsModalTab((prev) => prev || 'security');
+              setMobilePage('settings');
+            }}
+          >
+            <span className="mobile-nav-icon-wrap">
+              <Settings size={19} />
+              {latestReleaseVersion && appVersion && isVersionOlder(appVersion, latestReleaseVersion) && (
+                <span className="mobile-nav-dot" />
+              )}
+            </span>
+            <span>设置</span>
+          </button>
+        </nav>
+      )}
+
+      {settingsModalTab && !narrowScreen && (
         <SettingsModal
           settings={settings}
           initialTab={settingsModalTab}
@@ -3120,7 +3276,7 @@ export const App: React.FC = () => {
           initialMode={addManualMode}
           onOpenRelaySettings={() => {
             setAddManualMode(null);
-            setSettingsModalTab('relay');
+            openSettingsSmart('relay', null);
           }}
           onAdd={addManualDevice}
           onClose={() => setAddManualMode(null)}
@@ -3155,7 +3311,7 @@ export const App: React.FC = () => {
           hasSavedKey={Boolean(deviceSecrets[renameTarget.id] || renameTarget.access_secret)}
           onRename={handleRenameDevice}
           onOpenSecret={() => handleEditDeviceSecret(renameTarget)}
-          onOpenUpdate={() => setSettingsModalTab('update')}
+          onOpenUpdate={() => openSettingsSmart('update', null)}
           onClose={() => setRenameTarget(null)}
         />
       )}
@@ -3177,7 +3333,7 @@ export const App: React.FC = () => {
             onRemoteUninstall={() => handleRemoteUninstallDevice(liveTarget)}
             onRemoveManual={() => removeManualDevice(liveTarget.id)}
             onOpenSecret={() => handleEditDeviceSecret(liveTarget)}
-            onOpenUpdate={() => setSettingsModalTab('update')}
+            onOpenUpdate={() => openSettingsSmart('update', null)}
             onClose={() => setRemoveTarget(null)}
           />
         );
@@ -3208,7 +3364,7 @@ export const App: React.FC = () => {
               )
             }
             onOpenSecret={() => handleEditDeviceSecret(liveTarget)}
-            onOpenUpdate={() => setSettingsModalTab('update')}
+            onOpenUpdate={() => openSettingsSmart('update', null)}
             onClose={() => setRoleSwitchTarget(null)}
           />
         );

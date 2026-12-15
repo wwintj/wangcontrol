@@ -64,6 +64,8 @@ export interface FleetDashboardProps {
   devices: DeviceInfo[];
   lanProbesById?: Record<string, LanProbeStatus>;
   sidebarHidden: boolean;
+  hideMobileSidebarBtn?: boolean;
+  compactMobile?: boolean;
   isMac: boolean;
   isWindowFullscreen: boolean;
   onExpandSidebar: () => void;
@@ -308,6 +310,8 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
   devices,
   lanProbesById = {},
   sidebarHidden,
+  hideMobileSidebarBtn = false,
+  compactMobile = false,
   isMac,
   isWindowFullscreen,
   onExpandSidebar,
@@ -990,7 +994,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
       {/* Sticky Top Header Bar */}
       <header className={`fleet-topbar ${sidebarHidden && isMac && !isWindowFullscreen ? 'mac-inset-left' : ''}`}>
         <div className="fleet-topbar-left">
-          {sidebarHidden && (
+          {sidebarHidden && !hideMobileSidebarBtn && (
             <button
               type="button"
               className="fleet-icon-btn no-drag"
@@ -1174,7 +1178,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                 theme={theme}
                 activeRegion={regionFilter}
                 focusTarget={globeFocus}
-                size={212}
+                size={compactMobile ? 156 : 212}
                 onSelectRegion={handleToggleRegion}
               />
               <div className="fleet-region-pills fleet-num">

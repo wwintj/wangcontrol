@@ -19,6 +19,7 @@ import {
   Pencil,
   Plug,
   Plus,
+  QrCode,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -54,6 +55,8 @@ function normalizeRelayUrlKey(raw?: string): string {
 interface SidebarProps {
   isMac: boolean;
   collapsed: boolean;
+  mobileFullPage?: boolean;
+  onOpenQrScan?: () => void;
   appVersion: string;
   latestReleaseVersion: string;
   liveAgentVersions: Record<string, string>;
@@ -382,6 +385,8 @@ function getGroupDisplayMeta(
 export const Sidebar: React.FC<SidebarProps> = ({
   isMac,
   collapsed,
+  mobileFullPage = false,
+  onOpenQrScan,
   appVersion,
   latestReleaseVersion,
   liveAgentVersions,
@@ -1155,7 +1160,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-hidden={collapsed}>
+    <aside
+      className={`sidebar ${collapsed && !mobileFullPage ? 'collapsed' : ''} ${mobileFullPage ? 'mobile-fullpage' : ''}`}
+      aria-hidden={collapsed && !mobileFullPage}
+    >
       <div className="sidebar-inner">
         <div className={`sidebar-drag ${isMac ? 'mac-inset' : ''}`}>
           <div className="brand">
@@ -1167,34 +1175,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>WANG Control</span>
           </div>
           <div className="sidebar-header-actions no-drag">
-            {onToggleFleet && (
-              <button
-                type="button"
-                className={`btn btn-icon ${fleetActive ? 'btn-primary' : ''}`}
-                title={fleetActive ? '返回远程会话视图' : '全网节点监控大盘（3D 地球 / 实时性能 / 三网延迟）'}
-                aria-label="全网节点监控大盘"
-                onClick={onToggleFleet}
-              >
-                <LayoutGrid size={15} />
-              </button>
+            {mobileFullPage ? (
+              <>
+                {onOpenQrScan && (
+                  <button
+                    type="button"
+                    className="btn btn-sm mobile-qr-head-btn"
+                    title="扫码同步电脑端配置与中转节点"
+                    onClick={onOpenQrScan}
+                  >
+                    <QrCode size={13} />
+                    <span>扫码同步</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {onToggleFleet && (
+                  <button
+                    type="button"
+                    className={`btn btn-icon ${fleetActive ? 'btn-primary' : ''}`}
+                    title={fleetActive ? '返回远程会话视图' : '全网节点监控大盘（3D 地球 / 实时性能 / 三网延迟）'}
+                    aria-label="全网节点监控大盘"
+                    onClick={onToggleFleet}
+                  >
+                    <LayoutGrid size={15} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  title="偏好设置（密钥、键位与软件更新）"
+                  onClick={() => onOpenSettings('security')}
+                >
+                  <Settings size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-icon"
+                  title="收起左侧边栏"
+                  aria-label="收起左侧边栏"
+                  onClick={onCollapse}
+                >
+                  <PanelLeftClose size={15} />
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              className="btn btn-icon"
-              title="偏好设置（密钥、键位与软件更新）"
-              onClick={() => onOpenSettings('security')}
-            >
-              <Settings size={15} />
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon"
-              title="收起左侧边栏"
-              aria-label="收起左侧边栏"
-              onClick={onCollapse}
-            >
-              <PanelLeftClose size={15} />
-            </button>
           </div>
         </div>
 

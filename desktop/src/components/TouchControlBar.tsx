@@ -10,10 +10,12 @@ import {
   Copy,
   Hand,
   Keyboard,
+  Minimize2,
   MousePointer2,
   MousePointerClick,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -52,7 +54,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
   onRightClick,
   onPasteSync,
 }) => {
-  const [expanded, setExpanded] = useState(false);
+  const [dockState, setDockState] = useState<'orb' | 'mini' | 'expanded'>('mini');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [stickyCtrl, setStickyCtrl] = useState(false);
   const [stickyAlt, setStickyAlt] = useState(false);
@@ -110,7 +112,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
   };
 
   const openSoftKeyboard = () => {
-    setExpanded(true);
+    setDockState('expanded');
     setKeyboardOpen(true);
     window.setTimeout(() => {
       mobileInputRef.current?.focus({ preventScroll: true });
@@ -158,7 +160,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
 
   return (
     <div
-      className={`touch-dock ${expanded ? 'expanded' : 'collapsed'}`}
+      className={`touch-dock ${dockState}`}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
       onTouchEnd={(e) => e.stopPropagation()}
@@ -197,7 +199,18 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
         onKeyDown={handleMobileKeyDown}
       />
 
-      {!expanded ? (
+      {dockState === 'orb' ? (
+        <button
+          type="button"
+          className={`touch-dock-orb ${touchZoom > 1.04 || isLandscape ? 'accented' : ''}`}
+          onClick={() => setDockState('mini')}
+          title="展开触控操作栏"
+          aria-label="展开触控操作栏"
+        >
+          <SlidersHorizontal size={16} />
+          {touchZoom > 1.04 && <span className="touch-orb-zoom">{Math.round(touchZoom * 100)}%</span>}
+        </button>
+      ) : dockState === 'mini' ? (
         <div className="touch-dock-mini-row">
           {canRotate && onToggleLandscape && (
             <button
@@ -214,7 +227,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
             type="button"
             className={`touch-pill-btn ${touchZoom > 1.04 ? 'primary' : ''}`}
             onClick={onCycleZoom}
-            title="点击切换画面缩放（100% / 150% / 220%），也支持双指捏合自由缩放"
+            title="单击切换缩放档位（完整 / 撑满 / 特写），也支持双指捏合自由缩放"
           >
             <ZoomIn size={13} />
             <span>{Math.round(touchZoom * 100)}%</span>
@@ -230,7 +243,7 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
           </button>
           <button
             type="button"
-            className="touch-pill-btn"
+            className="touch-pill-btn icon-only"
             onClick={openSoftKeyboard}
             title="呼出手机键盘输入"
           >
@@ -239,11 +252,20 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
           <button
             type="button"
             className="touch-pill-btn primary"
-            onClick={() => setExpanded(true)}
+            onClick={() => setDockState('expanded')}
             title="展开快捷键操控栏"
           >
             <ChevronUp size={14} />
             <span>操控</span>
+          </button>
+          <button
+            type="button"
+            className="touch-pill-btn icon-only subtle"
+            onClick={() => setDockState('orb')}
+            title="贴边收起为小圆球（完全不遮挡画面）"
+            aria-label="收起为悬浮圆球"
+          >
+            <Minimize2 size={13} />
           </button>
         </div>
       ) : (
@@ -327,14 +349,25 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
             </button>
             <button
               type="button"
-              className="touch-key-btn"
+              className="touch-key-btn icon-only"
               onClick={() => {
                 mobileInputRef.current?.blur();
-                setExpanded(false);
+                setDockState('mini');
               }}
-              title="收起操控栏"
+              title="收起快捷键栏"
             >
               <ChevronDown size={14} />
+            </button>
+            <button
+              type="button"
+              className="touch-key-btn icon-only"
+              onClick={() => {
+                mobileInputRef.current?.blur();
+                setDockState('orb');
+              }}
+              title="收起为悬浮小圆球"
+            >
+              <Minimize2 size={13} />
             </button>
           </div>
 

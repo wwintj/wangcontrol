@@ -21,6 +21,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { VaultProbeRemoteInfo, VaultSyncApi } from '../lib/vault';
+import { isAndroidNative } from '../lib/platform';
 
 function generatePassphrase(): string {
   const bytes = new Uint8Array(12);
@@ -51,6 +52,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
   onOpenQrPairing,
 }) => {
   const { meta, unlocked, busy, relayResults, gdriveStatus } = vaultSync;
+  const isAndroid = isAndroidNative();
 
   const [passInput, setPassInput] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -386,43 +388,47 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
                 </span>
               </label>
 
-              <label className={`sync-toggle-row ${gdriveStatus.connected ? '' : 'disabled'}`}>
-                <div className="sync-toggle-text">
-                  <span className="sync-toggle-title">同步时顺手备份到 Google 云盘</span>
-                  <span className="sync-toggle-sub">
-                    {gdriveStatus.connected
-                      ? `已绑定 ${gdriveStatus.email || 'Google 账号'} · 自动更新云端密文`
-                      : '请先在下方「Google 云盘备份与恢复」中授权登录'}
-                  </span>
-                </div>
-                <span className={`sync-switch ${meta.autoGDrive && gdriveStatus.connected ? 'checked' : ''}`}>
-                  <input
-                    type="checkbox"
-                    checked={meta.autoGDrive && gdriveStatus.connected}
-                    disabled={!gdriveStatus.connected}
-                    onChange={(e) => vaultSync.updateMeta({ autoGDrive: e.target.checked })}
-                  />
-                  <span className="sync-switch-knob" />
-                </span>
-              </label>
+              {!isAndroid && (
+                <>
+                  <label className={`sync-toggle-row ${gdriveStatus.connected ? '' : 'disabled'}`}>
+                    <div className="sync-toggle-text">
+                      <span className="sync-toggle-title">同步时顺手备份到 Google 云盘</span>
+                      <span className="sync-toggle-sub">
+                        {gdriveStatus.connected
+                          ? `已绑定 ${gdriveStatus.email || 'Google 账号'} · 自动更新云端密文`
+                          : '请先在下方「Google 云盘备份与恢复」中授权登录'}
+                      </span>
+                    </div>
+                    <span className={`sync-switch ${meta.autoGDrive && gdriveStatus.connected ? 'checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={meta.autoGDrive && gdriveStatus.connected}
+                        disabled={!gdriveStatus.connected}
+                        onChange={(e) => vaultSync.updateMeta({ autoGDrive: e.target.checked })}
+                      />
+                      <span className="sync-switch-knob" />
+                    </span>
+                  </label>
 
-              <label className={`sync-toggle-row ${meta.mirrorDir ? '' : 'disabled'}`}>
-                <div className="sync-toggle-text">
-                  <span className="sync-toggle-title">同步时自动双写到本地网盘目录</span>
-                  <span className="sync-toggle-sub">
-                    {meta.mirrorDir ? meta.mirrorDir : '请先在下方选择 iCloud Drive / Google Drive / OneDrive 目录'}
-                  </span>
-                </div>
-                <span className={`sync-switch ${meta.autoMirrorDir && Boolean(meta.mirrorDir) ? 'checked' : ''}`}>
-                  <input
-                    type="checkbox"
-                    checked={meta.autoMirrorDir && Boolean(meta.mirrorDir)}
-                    disabled={!meta.mirrorDir}
-                    onChange={(e) => vaultSync.updateMeta({ autoMirrorDir: e.target.checked })}
-                  />
-                  <span className="sync-switch-knob" />
-                </span>
-              </label>
+                  <label className={`sync-toggle-row ${meta.mirrorDir ? '' : 'disabled'}`}>
+                    <div className="sync-toggle-text">
+                      <span className="sync-toggle-title">同步时自动双写到本地网盘目录</span>
+                      <span className="sync-toggle-sub">
+                        {meta.mirrorDir ? meta.mirrorDir : '请先在下方选择 iCloud Drive / Google Drive / OneDrive 目录'}
+                      </span>
+                    </div>
+                    <span className={`sync-switch ${meta.autoMirrorDir && Boolean(meta.mirrorDir) ? 'checked' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={meta.autoMirrorDir && Boolean(meta.mirrorDir)}
+                        disabled={!meta.mirrorDir}
+                        onChange={(e) => vaultSync.updateMeta({ autoMirrorDir: e.target.checked })}
+                      />
+                      <span className="sync-switch-knob" />
+                    </span>
+                  </label>
+                </>
+              )}
             </div>
 
             {relayResults.length > 0 && (
@@ -553,6 +559,9 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
         )}
       </div>
 
+      {/* Desktop-only backup cards (Electron local folder mirror & desktop OAuth) */}
+      {!isAndroid && (
+      <>
       {/* Card 2: Google Drive OAuth2 Backup & Restore */}
       <div className="settings-group-card">
         <div className="settings-card-header" style={{ marginBottom: 8 }}>
@@ -811,6 +820,8 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
           </div>
         </div>
       </div>
+      </>
+      )}
     </>
   );
 };

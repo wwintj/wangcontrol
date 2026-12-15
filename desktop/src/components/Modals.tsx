@@ -25,6 +25,7 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Terminal,
   Trash2,
@@ -40,6 +41,7 @@ import {
 } from '../lib/connection';
 import { DetectedCert, DeviceInfo, RelayEnvInfo } from '../lib/protocol';
 import { isUnraidDevice } from '../lib/regions';
+import { isAndroidNative } from '../lib/platform';
 import {
   computeKeepLoopbackForHost,
   findSelfRelayEntry,
@@ -284,6 +286,7 @@ interface SettingsModalProps {
   liveOnlineDeviceIds?: string[];
   onRestoreHiddenDevice?: (deviceId: string) => void;
   onDeleteHiddenDevices?: (deviceIds: string[]) => void;
+  inlineMobile?: boolean;
   onSave: (next: AppSettings) => void;
   onClose: () => void;
 }
@@ -324,12 +327,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   liveOnlineDeviceIds = [],
   onRestoreHiddenDevice,
   onDeleteHiddenDevices,
+  inlineMobile = false,
   onSave,
   onClose,
 }) => {
+  const isAndroid = isAndroidNative();
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
+  const [mobileTouchMode, setMobileTouchMode] = useState<'trackpad' | 'direct'>(() => {
+    try {
+      const saved = localStorage.getItem('wangcontrol_touch_mode_v1');
+      if (saved === 'trackpad' || saved === 'direct') return saved;
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && window.innerWidth > 768 ? 'direct' : 'trackpad';
+  });
+  const [mobileAutoLandscape, setMobileAutoLandscape] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('wangcontrol_auto_landscape_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [inlineSavedToast, setInlineSavedToast] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (initialExpandedRelayId) {
+      setExpandedRelayIds((prev) => ({ ...prev, [initialExpandedRelayId]: true }));
+    }
+  }, [initialExpandedRelayId]);
+
+  const updateMobileTouchPref = (mode: 'trackpad' | 'direct') => {
+    setMobileTouchMode(mode);
+    try {
+      localStorage.setItem('wangcontrol_touch_mode_v1', mode);
+      window.dispatchEvent(new Event('wangcontrol:mobile-prefs-changed'));
+    } catch {
+      // ignore
+    }
+  };
+
+  const updateMobileAutoLandscapePref = (enabled: boolean) => {
+    setMobileAutoLandscape(enabled);
+    try {
+      localStorage.setItem('wangcontrol_auto_landscape_v1', enabled ? '1' : '0');
+      window.dispatchEvent(new Event('wangcontrol:mobile-prefs-changed'));
+    } catch {
+      // ignore
+    }
+  };
   const [appVersion, setAppVersion] = useState('1.2.0');
   const [showAccessSec, setShowAccessSec] = useState(false);
   const [shownRelaySecs, setShownRelaySecs] = useState<Record<string, boolean>>({});
@@ -979,7 +1031,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const paneMeta: Record<SettingsTab, { title: string; subtitle: string }> = {
     security: {
       title: '安全与操控',
-      subtitle: '管理默认端到端加密访问密钥与 Mac 远程键位映射习惯',
+      subtitle: isAndroid
+        ? '管理默认端到端加密访问密钥与手机/平板触控横屏习惯'
+        : '管理默认端到端加密访问密钥与 Mac 远程键位映射习惯',
     },
     relay: {
       title: '中转 VPS 管理',
@@ -990,7 +1044,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
     sync: {
       title: '端到端加密同步与备份',
-      subtitle: 'Mac ↔ Windows 自动秒级同步，支持多中转镜像、Google 云盘授权与本地云盘双写',
+      subtitle: isAndroid
+        ? '手机 / 平板扫码配对与多中转端到端加密实时同步'
+        : 'Mac ↔ Windows 自动秒级同步，支持多中转镜像、Google 云盘授权与本地云盘双写',
     },
     update: {
       title: '软件更新',
@@ -998,10 +1054,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
   };
 
-  return (
-    <div className="modal-backdrop">
-      <div className="modal-card settings-modal">
-        {/* Left macOS System Settings Rail */}
+  const handleSaveAndFinish = () => {
+    onSave(buildCleanedForm());
+    if (inlineMobile) {
+      setInlineSavedToast(true);
+      window.setTimeout(() => setInlineSavedToast(false), 1800);
+    } else {
+      onClose();
+    }
+  };
+
+  const settingsContent = (
+    <div className={inlineMobile ? 'mobile-settings-page' : 'modal-card settings-modal'}>
+        {inlineMobile ? (
+          <header className="mobile-settings-top">
+            <div className="mobile-settings-title-row">
+              <div className="mobile-settings-title-left">
+                <img src="./icon.png" alt="WANG Control" className="mobile-settings-logo" />
+                <span>偏好设置</span>
+              </div>
+              <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                v{appVersion} · E2EE
+              </span>
+            </div>
+            <nav className="mobile-settings-tabs" aria-label="设置分类">
+              <button
+                type="button"
+                className={`mobile-settings-tab ${activeTab === 'security' ? 'active' : ''}`}
+                onClick={() => setActiveTab('security')}
+              >
+                <Shield size={13} />
+                <span>安全</span>
+              </button>
+              <button
+                type="button"
+                className={`mobile-settings-tab ${activeTab === 'relay' ? 'active' : ''}`}
+                onClick={() => setActiveTab('relay')}
+              >
+                <Globe size={13} />
+                <span>中转</span>
+                {enabledRelayCount > 0 && <span className="mobile-tab-badge">{enabledRelayCount}</span>}
+              </button>
+              <button
+                type="button"
+                className={`mobile-settings-tab ${activeTab === 'sync' ? 'active' : ''}`}
+                onClick={() => setActiveTab('sync')}
+              >
+                <Cloud size={13} />
+                <span>同步</span>
+                {vaultSync?.meta.enabled && vaultSync.unlocked && <span className="mobile-tab-dot ok" />}
+              </button>
+              <button
+                type="button"
+                className={`mobile-settings-tab ${activeTab === 'update' ? 'active' : ''}`}
+                onClick={() => setActiveTab('update')}
+              >
+                <ArrowUpCircle size={13} />
+                <span>更新</span>
+                {(updateInfo?.hasUpdate || outdatedHosts.length > 0) && (
+                  <span className="mobile-tab-dot warn" />
+                )}
+              </button>
+            </nav>
+          </header>
+        ) : (
+        /* Left macOS System Settings Rail */
         <aside className="settings-nav">
           <div>
             <div className="settings-nav-brand">
@@ -1089,9 +1206,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span className="settings-sec-tag">E2EE · AES-256</span>
           </div>
         </aside>
+        )}
 
         {/* Right Detail Pane */}
         <section className="settings-pane">
+          {!inlineMobile && (
           <header className="settings-pane-header">
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1114,6 +1233,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <X size={14} />
             </button>
           </header>
+          )}
 
           <div className="settings-pane-body">
             {activeTab === 'security' && (
@@ -1184,44 +1304,105 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="settings-group-card">
-                  <div className="settings-group-head">
-                    <div className="settings-group-title">
-                      <Keyboard size={14} color="#60a5fa" />
-                      <span>Mac 默认键位映射模式</span>
+                {isAndroid ? (
+                  <div className="settings-group-card">
+                    <div className="settings-group-head">
+                      <div className="settings-group-title">
+                        <Smartphone size={14} color="#60a5fa" />
+                        <span>移动端触控与横屏习惯</span>
+                      </div>
+                      <span className="badge badge-blue">即时生效</span>
+                    </div>
+
+                    <div className="option-card-grid">
+                      <button
+                        type="button"
+                        className={`option-card ${mobileTouchMode === 'trackpad' ? 'selected' : ''}`}
+                        onClick={() => updateMobileTouchPref('trackpad')}
+                      >
+                        <div className="option-card-top">
+                          <span className="option-card-title">触控板指针模式</span>
+                          <span className="badge badge-blue">手机推荐</span>
+                        </div>
+                        <div className="option-card-desc">
+                          全屏相对滑动光标，手指不遮挡点击目标，双指轻点右键、双指滑动滚轮
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`option-card ${mobileTouchMode === 'direct' ? 'selected' : ''}`}
+                        onClick={() => updateMobileTouchPref('direct')}
+                      >
+                        <div className="option-card-top">
+                          <span className="option-card-title">屏幕直触模式</span>
+                          <span className="badge badge-muted">平板推荐</span>
+                        </div>
+                        <div className="option-card-desc">
+                          点哪按哪，拖动即左键拖拽，长按弹出右键，配合双指缩放操作直观自然
+                        </div>
+                      </button>
+                    </div>
+
+                    <div className="sync-toggle-list" style={{ marginTop: 10 }}>
+                      <label className="sync-toggle-row">
+                        <div className="sync-toggle-text">
+                          <span className="sync-toggle-title">打开远程桌面时自动横屏全屏</span>
+                          <span className="sync-toggle-sub">
+                            绕过系统竖屏锁定并隐藏状态栏，返回主机或切终端时自动恢复竖屏
+                          </span>
+                        </div>
+                        <span className={`sync-switch ${mobileAutoLandscape ? 'checked' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={mobileAutoLandscape}
+                            onChange={(e) => updateMobileAutoLandscapePref(e.target.checked)}
+                          />
+                          <span className="sync-switch-knob" />
+                        </span>
+                      </label>
                     </div>
                   </div>
+                ) : (
+                  <div className="settings-group-card">
+                    <div className="settings-group-head">
+                      <div className="settings-group-title">
+                        <Keyboard size={14} color="#60a5fa" />
+                        <span>Mac 默认键位映射模式</span>
+                      </div>
+                    </div>
 
-                  <div className="option-card-grid">
-                    <button
-                      type="button"
-                      className={`option-card ${form.macKeymapMode === 'cmd-to-ctrl' ? 'selected' : ''}`}
-                      onClick={() => setForm({ ...form, macKeymapMode: 'cmd-to-ctrl' })}
-                    >
-                      <div className="option-card-top">
-                        <span className="option-card-title">Command (⌘) → Ctrl</span>
-                        <span className="badge badge-blue">推荐</span>
-                      </div>
-                      <div className="option-card-desc">
-                        保留 Mac 肌肉记忆，⌘C / ⌘V / ⌘A 直接完成远程复制粘贴与全选
-                      </div>
-                    </button>
+                    <div className="option-card-grid">
+                      <button
+                        type="button"
+                        className={`option-card ${form.macKeymapMode === 'cmd-to-ctrl' ? 'selected' : ''}`}
+                        onClick={() => setForm({ ...form, macKeymapMode: 'cmd-to-ctrl' })}
+                      >
+                        <div className="option-card-top">
+                          <span className="option-card-title">Command (⌘) → Ctrl</span>
+                          <span className="badge badge-blue">推荐</span>
+                        </div>
+                        <div className="option-card-desc">
+                          保留 Mac 肌肉记忆，⌘C / ⌘V / ⌘A 直接完成远程复制粘贴与全选
+                        </div>
+                      </button>
 
-                    <button
-                      type="button"
-                      className={`option-card ${form.macKeymapMode === 'raw' ? 'selected' : ''}`}
-                      onClick={() => setForm({ ...form, macKeymapMode: 'raw' })}
-                    >
-                      <div className="option-card-top">
-                        <span className="option-card-title">Command (⌘) → Win</span>
-                        <span className="badge badge-muted">原样</span>
-                      </div>
-                      <div className="option-card-desc">
-                        键位一一对应，按 ⌘ 呼出远程 Windows 开始菜单或系统快捷键
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        className={`option-card ${form.macKeymapMode === 'raw' ? 'selected' : ''}`}
+                        onClick={() => setForm({ ...form, macKeymapMode: 'raw' })}
+                      >
+                        <div className="option-card-top">
+                          <span className="option-card-title">Command (⌘) → Win</span>
+                          <span className="badge badge-muted">原样</span>
+                        </div>
+                        <div className="option-card-desc">
+                          键位一一对应，按 ⌘ 呼出远程 Windows 开始菜单或系统快捷键
+                        </div>
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {(() => {
                   const hiddenEntries = Object.entries(hiddenDevices)
@@ -2088,9 +2269,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
+          {(!inlineMobile || isDirty || showFooterRelaySync || inlineSavedToast) && (
           <footer className="settings-pane-footer">
             <span className={`settings-dirty-hint ${isDirty || (activeTab === 'relay' && hasPendingSyncHosts) ? 'dirty' : ''}`}>
-              {showFooterRelaySync && !syncingRelays && !syncJustSucceeded
+              {inlineSavedToast
+                ? '✓ 配置已保存'
+                : showFooterRelaySync && !syncingRelays && !syncJustSucceeded
                 ? `● ${pendingSyncCount} 台主机中转策略待下发，点右侧「保存并同步」生效`
                 : isDirty
                 ? '● 有尚未保存的更改'
@@ -2099,19 +2283,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 : '设置保存在本机，未开启同步时不会上传云端'}
             </span>
             <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-              <button className="btn" onClick={onClose} disabled={installing || syncingRelays}>
-                {syncJustSucceeded ? '关闭' : '取消'}
-              </button>
+              {inlineMobile ? (
+                isDirty && (
+                  <button
+                    className="btn"
+                    disabled={installing || syncingRelays}
+                    onClick={() => setForm({ ...settings, relays: initialRelays })}
+                  >
+                    撤销
+                  </button>
+                )
+              ) : (
+                <button className="btn" onClick={onClose} disabled={installing || syncingRelays}>
+                  {syncJustSucceeded ? '关闭' : '取消'}
+                </button>
+              )}
               {showFooterRelaySync ? (
                 <>
                   {!syncJustSucceeded && (
                     <button
                       className="btn"
                       disabled={installing || syncingRelays}
-                      onClick={() => {
-                        onSave(buildCleanedForm());
-                        onClose();
-                      }}
+                      onClick={handleSaveAndFinish}
                       title="仅保存到本机设置，暂不推送到远程主机"
                     >
                       仅保存
@@ -2145,23 +2338,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </>
               ) : (
-                <button
-                  className="btn btn-primary"
-                  disabled={installing}
-                  onClick={() => {
-                    onSave(buildCleanedForm());
-                    onClose();
-                  }}
-                >
-                  保存配置
-                </button>
+                (!inlineMobile || isDirty) && (
+                  <button
+                    className="btn btn-primary"
+                    disabled={installing}
+                    onClick={handleSaveAndFinish}
+                  >
+                    保存配置
+                  </button>
+                )
               )}
             </div>
           </footer>
+          )}
         </section>
       </div>
-    </div>
   );
+
+  if (inlineMobile) {
+    return settingsContent;
+  }
+
+  return <div className="modal-backdrop">{settingsContent}</div>;
 };
 
 interface AddManualModalProps {

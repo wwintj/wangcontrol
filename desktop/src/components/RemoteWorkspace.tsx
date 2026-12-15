@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   ArrowRight,
   ArrowUpCircle,
   BarChart3,
@@ -108,6 +109,9 @@ interface RemoteWorkspaceProps {
   onToggleFullscreenPin: () => void;
   sidebarHidden: boolean;
   onToggleSidebar: () => void;
+  mobileShell?: boolean;
+  showMobileBackInToolbar?: boolean;
+  onMobileBackToHosts?: () => void;
   appVersion: string;
   latestReleaseVersion: string;
   onLatestVersionFound?: (ver: string) => void;
@@ -288,6 +292,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   onToggleFullscreenPin,
   sidebarHidden,
   onToggleSidebar,
+  mobileShell = false,
+  showMobileBackInToolbar = false,
+  onMobileBackToHosts,
   appVersion,
   latestReleaseVersion,
   onLatestVersionFound,
@@ -2258,8 +2265,14 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   const handleCycleTouchZoom = () => {
     const cur = touchZoomRef.current;
-    if (cur < 1.25) applyTouchZoomLevel(1.5);
-    else if (cur < 1.95) applyTouchZoomLevel(2.2);
+    const vp = viewportRef.current;
+    const canvas = canvasRef.current;
+    const vpW = vp ? vp.clientWidth : window.innerWidth;
+    const baseW = canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW;
+    // In 20:9 landscape showing a 16:9 desktop, tier 1 fills the full width (~122%~130%); in portrait, jumps to 150%.
+    const fillTier = vpW > baseW * 1.06 ? Math.min(1.55, Math.max(1.18, Math.round((vpW / baseW) * 100) / 100)) : 1.5;
+    if (cur < fillTier - 0.06) applyTouchZoomLevel(fillTier);
+    else if (cur < 1.72) applyTouchZoomLevel(1.8);
     else handleResetTouchZoom();
   };
 
@@ -2268,6 +2281,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const canRotateNative = Boolean(window.wangcontrol?.setOrientation);
+  const autoLandscapeAppliedRef = useRef(false);
 
   const handleToggleLandscape = () => {
     const next = !landscapeLocked;
@@ -2275,6 +2289,41 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     handleResetTouchZoom();
     void window.wangcontrol?.setOrientation?.(next ? 'landscape' : 'auto', next);
   };
+
+  // Honor user's Android "Auto-landscape on remote desktop" preference once connected
+  useEffect(() => {
+    if (!canRotateNative || isHeadlessHost || !visible || tab.activeView !== 'desktop' || status !== 'connected') {
+      return;
+    }
+    if (autoLandscapeAppliedRef.current) return;
+    try {
+      if (localStorage.getItem('wangcontrol_auto_landscape_v1') === '1') {
+        autoLandscapeAppliedRef.current = true;
+        setLandscapeLocked(true);
+        handleResetTouchZoom();
+        void window.wangcontrol?.setOrientation?.('landscape', true);
+      }
+    } catch {
+      // ignore
+    }
+  }, [canRotateNative, isHeadlessHost, visible, tab.activeView, status]);
+
+  // Sync live touch-mode preference if edited inside Android Settings
+  useEffect(() => {
+    const onPrefsChanged = () => {
+      try {
+        const saved = localStorage.getItem('wangcontrol_touch_mode_v1');
+        if (saved === 'trackpad' || saved === 'direct') {
+          touchModeRef.current = saved;
+          setTouchMode(saved);
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('wangcontrol:mobile-prefs-changed', onPrefsChanged);
+    return () => window.removeEventListener('wangcontrol:mobile-prefs-changed', onPrefsChanged);
+  }, []);
 
   // Automatically restore portrait/auto orientation when leaving Desktop view or closing tab
   useEffect(() => {
@@ -3694,17 +3743,31 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         }
       >
         <div className="toolbar-group no-drag">
-          <button
-            className={`btn btn-sm btn-toolbar-icon ${sidebarHidden ? 'btn-primary' : ''}`}
-            title={sidebarHidden ? '展开左侧设备列表' : '收起左侧设备列表（更大画面）'}
-            onClick={onToggleSidebar}
-          >
-            {sidebarHidden ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
-          </button>
-          {isFloatingFs && (
-            <span className="badge badge-muted" style={{ fontWeight: 600 }}>
+          {mobileShell ? (
+            showMobileBackInToolbar && onMobileBackToHosts && (
+              <button
+                type="button"
+                className="btn btn-sm btn-toolbar-icon mobile-back-btn"
+                title="返回主机列表（保持当前连接在线）"
+                aria-label="返回主机列表"
+                onClick={onMobileBackToHosts}
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )
+          ) : (
+            <button
+              className={`btn btn-sm btn-toolbar-icon ${sidebarHidden ? 'btn-primary' : ''}`}
+              title={sidebarHidden ? '展开左侧设备列表' : '收起左侧设备列表（更大画面）'}
+              onClick={onToggleSidebar}
+            >
+              {sidebarHidden ? <PanelLeftOpen size={13} /> : <PanelLeftClose size={13} />}
+            </button>
+          )}
+          {(isFloatingFs || (mobileShell && showMobileBackInToolbar)) && (
+            <span className="badge badge-muted mobile-host-chip" style={{ fontWeight: 600 }}>
               <Monitor size={11} />
-              {tab.device.name}
+              <span>{tab.device.name}</span>
             </span>
           )}
           <div className="seg-control">
