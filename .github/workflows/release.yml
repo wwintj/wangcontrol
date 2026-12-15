@@ -120,9 +120,63 @@ jobs:
           name: win-client
           path: desktop/release/*.exe
 
+  build-android:
+    name: Build Android Controller (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Install web dependencies & sync Capacitor Android
+        working-directory: desktop
+        run: |
+          npm install --ignore-scripts=false
+          npm run build:web
+          npx cap sync android
+      - name: Build signed Android Release APK
+        working-directory: desktop/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/wangcontrol-release.p12
+            export ANDROID_KEYSTORE_PATH="/tmp/wangcontrol-release.p12"
+            keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" | head -n 10
+            echo "[android] Release keystore loaded and verified."
+          else
+            echo "[android] WARNING: ANDROID_KEYSTORE_BASE64 secret not set, falling back to debug signing."
+          fi
+          ./gradlew assembleRelease --no-daemon
+          rm -f /tmp/wangcontrol-release.p12
+      - name: Stage & verify Android APK
+        run: |
+          VER=$(node -p "require('./desktop/package.json').version")
+          mkdir -p release-assets-android
+          APK_SRC=$(ls desktop/android/app/build/outputs/apk/release/*.apk | head -n 1)
+          APK_DST="release-assets-android/WangControl-${VER}-android.apk"
+          cp "$APK_SRC" "$APK_DST"
+          ls -lh "$APK_DST"
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_DST"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-client
+          path: release-assets-android/*.apk
+
   publish:
     name: Publish GitHub Release
-    needs: [build-go, build-mac, build-win-client]
+    needs: [build-go, build-mac, build-win-client, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -152,6 +206,10 @@ jobs:
               # 以后随时：wangcontrol-ctl upgrade / wangcontrol-ctl uninstall [--purge]
               ```
               > 也可在客户端 **「偏好设置 → 软件更新」** 里一键升级本机客户端，以及 **一键批量升级全部远程被控主机**！
+
+            - **Android 手机 / 平板主控端（通用 APK，免谷歌服务，支持覆盖升级）**：
+              - 直接下载并安装下方 **`WangControl-x.x.x-android.apk`**，打开后点击 **「扫码快速同步」**，扫一下电脑端 **「偏好设置 → 同步与备份 → 生成配对二维码」** 即可 3 秒自动导入全部中转节点与端到端加密配置库！
+              - 支持手机默认 **虚拟触控板** / 平板默认 **直触屏幕** 一键切换、双指捏合缩放、长按右键、中英文输入法桥接、VPS 概览/流量/终端快捷栏/文件直存 `Downloads/WangControl/`、内网 WebUI 穿透与应用内一键检查更新。
 
             - **从旧版 TimControl (v0.6.x) 一键无损迁移（Linux VPS / Ubuntu VM）**：
               ```bash

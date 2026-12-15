@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { WangControlSession } from '../lib/connection';
 import { base64ToBytes, bytesToBase64 } from '../lib/protocol';
+import { isCoarsePointerDevice } from '../lib/platform';
 
 interface RemoteTerminalProps {
   session: WangControlSession | null;
@@ -683,6 +684,23 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
     };
   }, [ctxMenu]);
 
+  const isTouchEnv = isCoarsePointerDevice();
+  const [mobileCtrlLatch, setMobileCtrlLatch] = useState(false);
+
+  const sendMobileTermKey = (seq: string) => {
+    if (!session || !activePane || activePane.status !== 'running') return;
+    let out = seq;
+    if (mobileCtrlLatch && seq.length === 1) {
+      const code = seq.toUpperCase().charCodeAt(0);
+      if (code >= 65 && code <= 90) {
+        out = String.fromCharCode(code - 64);
+      }
+      setMobileCtrlLatch(false);
+    }
+    session.sendTermData(activePane.backendId, bytesToBase64(new TextEncoder().encode(out)));
+    getActiveTerm()?.focus();
+  };
+
   return (
     <div className="terminal-wrap" style={{ display: active ? 'flex' : 'none' }}>
       <div className="terminal-bar">
@@ -812,6 +830,32 @@ export const RemoteTerminal: React.FC<RemoteTerminalProps> = ({
           ))
         )}
       </div>
+
+      {isTouchEnv && connected && activePane && (
+        <div className="term-mobile-keys">
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x1b')}>Esc</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\t')}>Tab</button>
+          <button
+            type="button"
+            className={`term-mkey ${mobileCtrlLatch ? 'active' : ''}`}
+            onClick={() => setMobileCtrlLatch((v) => !v)}
+          >
+            Ctrl
+          </button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x03')}>^C</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x04')}>^D</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x0c')}>^L</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x1b[A')}>↑</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x1b[B')}>↓</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x1b[D')}>←</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('\x1b[C')}>→</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('|')}>|</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('/')}>/</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('-')}>-</button>
+          <button type="button" className="term-mkey" onClick={() => sendMobileTermKey('~')}>~</button>
+          <button type="button" className="term-mkey" onClick={() => void handlePaste()}>粘贴</button>
+        </div>
+      )}
 
       {ctxMenu && (
         <div

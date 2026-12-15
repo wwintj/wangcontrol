@@ -10,6 +10,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
+import { isElectronApp } from '../lib/platform';
 import { ElectronWebviewElement } from '../types';
 
 export interface EmbeddedWebSession {
@@ -56,6 +57,8 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
   onGoTunnelSettings,
 }) => {
   const wvRef = useRef<ElectronWebviewElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const useElectronWebview = isElectronApp();
   const [loading, setLoading] = useState(false);
   const [pageTitle, setPageTitle] = useState('');
   const [canBack, setCanBack] = useState(false);
@@ -125,7 +128,13 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             type="button"
             className="btn btn-sm btn-icon"
             disabled={!webSession}
-            onClick={() => wvRef.current?.reload?.()}
+            onClick={() => {
+              if (useElectronWebview) {
+                wvRef.current?.reload?.();
+              } else if (iframeRef.current && webSession) {
+                iframeRef.current.src = webSession.localUrl;
+              }
+            }}
             title="刷新当前网页"
           >
             <RefreshCw size={12} className={loading ? 'spin' : ''} />
@@ -135,8 +144,10 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             className="btn btn-sm btn-icon"
             disabled={!webSession}
             onClick={() => {
-              if (wvRef.current && webSession) {
+              if (useElectronWebview && wvRef.current && webSession) {
                 wvRef.current.src = webSession.localUrl;
+              } else if (iframeRef.current && webSession) {
+                iframeRef.current.src = webSession.localUrl;
               }
             }}
             title="回到后台首页"
@@ -205,14 +216,25 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
 
       <div className="embedded-web-stage">
         {webSession ? (
-          <webview
-            key={webSession.localUrl}
-            ref={wvRef as unknown as React.RefObject<HTMLWebViewElement>}
-            src={webSession.localUrl}
-            partition={`persist:webui-${device.id}`}
-            allowpopups={'true' as unknown as boolean}
-            className="embedded-webview"
-          />
+          useElectronWebview ? (
+            <webview
+              key={webSession.localUrl}
+              ref={wvRef as unknown as React.RefObject<HTMLWebViewElement>}
+              src={webSession.localUrl}
+              partition={`persist:webui-${device.id}`}
+              allowpopups={'true' as unknown as boolean}
+              className="embedded-webview"
+            />
+          ) : (
+            <iframe
+              key={webSession.localUrl}
+              ref={iframeRef}
+              src={webSession.localUrl}
+              title={webSession.label}
+              className="embedded-webview"
+              style={{ border: 'none', background: '#0b1120' }}
+            />
+          )
         ) : (
           <div className="embedded-web-placeholder">
             <Globe size={34} color={isUnraid ? '#fb923c' : '#60a5fa'} />

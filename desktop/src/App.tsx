@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Monitor, PanelLeftOpen, Settings, Terminal, Wifi, X } from 'lucide-react';
+import { Globe, Monitor, PanelLeftOpen, QrCode, Settings, Terminal, Wifi, X } from 'lucide-react';
 import { DeviceInfo, DeviceTelemetry, ProbeTargetSpec } from './lib/protocol';
 import {
   AgentRenameOutcome,
@@ -59,6 +59,9 @@ import { Sidebar } from './components/Sidebar';
 import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { FleetDashboard } from './components/FleetDashboard';
 import { VpsProviderModal } from './components/VpsProviderModal';
+import { QrPairingModal } from './components/QrPairingModal';
+import { mergePairingIntoSettings, MobilePairingPayload } from './lib/pairing';
+import { isAndroidNative, isCoarsePointerDevice, isNarrowViewport } from './lib/platform';
 import {
   AddManualModal,
   DirectEndpointModal,
@@ -244,6 +247,7 @@ export const App: React.FC = () => {
   const [lanProbesById, setLanProbesById] = useState<Record<string, LanProbeStatus>>({});
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
   const [settingsInitialRelayId, setSettingsInitialRelayId] = useState<string | null>(null);
+  const [qrPairingMode, setQrPairingMode] = useState<'show' | 'scan' | null>(null);
   const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'macos' | 'lan' | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
@@ -256,7 +260,24 @@ export const App: React.FC = () => {
   const [renameTarget, setRenameTarget] = useState<DeviceInfo | null>(null);
   const [roleSwitchTarget, setRoleSwitchTarget] = useState<DeviceInfo | null>(null);
   const [windowFullscreen, setWindowFullscreen] = useState(false);
-  const [sidebarHidden, setSidebarHidden] = useState(false);
+  const [narrowScreen, setNarrowScreen] = useState(() => isNarrowViewport());
+  const [sidebarHidden, setSidebarHidden] = useState(() => isNarrowViewport() && !isAndroidNative());
+  const isAndroid = isAndroidNative();
+  const isTouchEnv = isCoarsePointerDevice();
+
+  useEffect(() => {
+    const onResize = () => {
+      const nextNarrow = isNarrowViewport();
+      setNarrowScreen((prev) => {
+        if (prev !== nextNarrow && nextNarrow) {
+          setSidebarHidden(true);
+        }
+        return nextNarrow;
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [fullscreenBarPinned, setFullscreenBarPinned] = useState(false);
   const [connectedDeviceIds, setConnectedDeviceIds] = useState<string[]>([]);
   const [sessionRouteVersion, setSessionRouteVersion] = useState(0);
@@ -1840,6 +1861,7 @@ export const App: React.FC = () => {
       }
       setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
+      if (isNarrowViewport()) setSidebarHidden(true);
       return;
     }
 
@@ -1856,6 +1878,9 @@ export const App: React.FC = () => {
     setTabs((prev) => [...prev, newTab]);
     setShowFleetDashboard(false);
     setActiveTabId(newTab.tabId);
+    if (isNarrowViewport()) {
+      setSidebarHidden(true);
+    }
   };
 
   const handleConnect = (
@@ -1875,6 +1900,7 @@ export const App: React.FC = () => {
         }
         setShowFleetDashboard(false);
         setActiveTabId(anyExisting.tabId);
+        if (isNarrowViewport()) setSidebarHidden(true);
         return;
       }
     }
@@ -1890,6 +1916,7 @@ export const App: React.FC = () => {
       }
       setShowFleetDashboard(false);
       setActiveTabId(existing.tabId);
+      if (isNarrowViewport()) setSidebarHidden(true);
       return;
     }
     const perDeviceSecret = deviceSecrets[device.id] || device.access_secret || '';
@@ -2765,11 +2792,59 @@ export const App: React.FC = () => {
     setTabs((prev) => prev.map((t) => (t.tabId === tabId ? { ...t, activeView: view } : t)));
   };
 
+  const handleImportMobilePairing = useCallback(
+    async (payload: MobilePairingPayload): Promise<{ ok: boolean; message?: string; error?: string }> => {
+      try {
+        const nextSettings = mergePairingIntoSettings(settingsRef.current, payload);
+        saveSettings(nextSettings);
+
+        if (payload.p) {
+          const res = await vaultSyncApi.enableOrUnlock(payload.p, 'merge');
+          if (res.ok && res.needsChoice) {
+            const merged = await vaultSyncApi.enableOrUnlock(payload.p, 'merge');
+            if (!merged.ok) {
+              return {
+                ok: true,
+                message: `已导入 ${payload.r.length} 台中转节点，但同步库合并遇到提示：${merged.error || '请手动点同步'}`,
+              };
+            }
+          } else if (!res.ok) {
+            return {
+              ok: true,
+              message: `已导入 ${payload.r.length} 台中转节点；云同步暂未拉取（${res.error || '请稍后在同步设置重试'}）`,
+            };
+          }
+          return {
+            ok: true,
+            message: `已同步 ${payload.r.length} 台中转节点并自动拉取端到端加密主机库！`,
+          };
+        }
+
+        return {
+          ok: true,
+          message: `已导入 ${payload.r.length} 台中转节点${payload.d ? '与默认访问密钥' : ''}，主机列表正在自动上线。`,
+        };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    [vaultSyncApi]
+  );
+
   const activeTab = tabs.find((t) => t.tabId === activeTabId) || null;
   const hideTabBarInFs = windowFullscreen && !fullscreenBarPinned && activeTab?.activeView === 'desktop';
 
   return (
-    <div className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''}`}>
+    <div
+      className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''} ${narrowScreen ? 'is-mobile-narrow' : ''} ${isAndroid ? 'is-android' : ''} ${isTouchEnv ? 'is-touch' : ''}`}
+    >
+      {narrowScreen && !sidebarHidden && (
+        <div
+          className="mobile-sidebar-scrim"
+          onClick={() => setSidebarHidden(true)}
+          aria-hidden="true"
+        />
+      )}
       <Sidebar
         isMac={isMac && !windowFullscreen}
         collapsed={sidebarHidden}
@@ -2795,7 +2870,10 @@ export const App: React.FC = () => {
         scanHint={scanHint}
         onCollapse={() => setSidebarHidden(true)}
         fleetActive={showFleetDashboard}
-        onToggleFleet={() => setShowFleetDashboard((v) => !v)}
+        onToggleFleet={() => {
+          setShowFleetDashboard((v) => !v);
+          if (isNarrowViewport()) setSidebarHidden(true);
+        }}
         onScanLan={() => void scanLan()}
         onOpenSettings={(tab = 'security') => {
           setSettingsInitialRelayId(null);
@@ -2946,8 +3024,12 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button className="btn btn-primary" onClick={() => setSettingsModalTab('relay')}>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button className="btn btn-primary" onClick={() => setQrPairingMode('scan')}>
+                <QrCode size={14} />
+                扫码快速同步
+              </button>
+              <button className="btn" onClick={() => setSettingsModalTab('relay')}>
                 配置中转 VPS 与密钥
               </button>
               <button className="btn" onClick={() => setAddManualMode(enabledRelays.length > 0 ? 'vps' : 'lan')}>
@@ -2999,6 +3081,7 @@ export const App: React.FC = () => {
           onUpgradeHost={handleUpgradeSingleHost}
           onSyncRelaysToHosts={handleSyncRelaysToHosts}
           vaultSync={vaultSyncApi}
+          onOpenQrPairing={(mode) => setQrPairingMode(mode)}
           hiddenDevices={hiddenDevices}
           liveOnlineDeviceIds={liveOnlineDeviceIds}
           onRestoreHiddenDevice={handleRestoreHiddenDevice}
@@ -3008,6 +3091,16 @@ export const App: React.FC = () => {
             setSettingsModalTab(null);
             setSettingsInitialRelayId(null);
           }}
+        />
+      )}
+
+      {qrPairingMode && (
+        <QrPairingModal
+          mode={qrPairingMode}
+          settings={settings}
+          vaultUnlocked={syncUnlocked}
+          onClose={() => setQrPairingMode(null)}
+          onImportPairing={handleImportMobilePairing}
         />
       )}
 

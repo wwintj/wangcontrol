@@ -96,6 +96,8 @@ import { EmbeddedWebSession, EmbeddedWebView, QuickWebTargetItem } from './Embed
 import { ServerMonitor } from './ServerMonitor';
 import { TrafficAnalytics } from './TrafficAnalytics';
 import { SettingsTab } from './Modals';
+import { TouchControlBar, TouchControlMode } from './TouchControlBar';
+import { isCoarsePointerDevice, isNarrowViewport } from '../lib/platform';
 
 interface RemoteWorkspaceProps {
   tab: OpenTab;
@@ -338,6 +340,65 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [imeAnchor, setImeAnchor] = useState<{ x: number; y: number }>({ x: 48, y: 48 });
   const [domFullscreen, setDomFullscreen] = useState(false);
   const [fpsCount, setFpsCount] = useState(0);
+  const isTouchEnv = isCoarsePointerDevice();
+  const [touchMode, setTouchMode] = useState<TouchControlMode>(() => {
+    try {
+      const saved = localStorage.getItem('wangcontrol_touch_mode_v1');
+      if (saved === 'trackpad' || saved === 'direct') return saved;
+    } catch {
+      // ignore
+    }
+    return isNarrowViewport() ? 'trackpad' : 'direct';
+  });
+  const touchModeRef = useRef<TouchControlMode>(touchMode);
+  touchModeRef.current = touchMode;
+  const [touchZoom, setTouchZoom] = useState(1);
+  const [touchPan, setTouchPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const touchZoomRef = useRef(1);
+  touchZoomRef.current = touchZoom;
+  const touchPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  touchPanRef.current = touchPan;
+  const [trackpadCursor, setTrackpadCursor] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const trackpadCursorRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const [longPressRing, setLongPressRing] = useState<{ x: number; y: number } | null>(null);
+  const lastTouchEndTsRef = useRef(0);
+  const touchGestureRef = useRef<{
+    mode: 'none' | 'one' | 'two';
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    startAt: number;
+    moved: boolean;
+    draggingLeft: boolean;
+    longPressFired: boolean;
+    longPressTimer: number | null;
+    lastTapAt: number;
+    pinchStartDist: number;
+    pinchStartZoom: number;
+    twoLastMidX: number;
+    twoLastMidY: number;
+    twoMoved: boolean;
+    twoStartAt: number;
+  }>({
+    mode: 'none',
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    startAt: 0,
+    moved: false,
+    draggingLeft: false,
+    longPressFired: false,
+    longPressTimer: null,
+    lastTapAt: 0,
+    pinchStartDist: 0,
+    pinchStartZoom: 1,
+    twoLastMidX: 0,
+    twoLastMidY: 0,
+    twoMoved: false,
+    twoStartAt: 0,
+  });
   const [probingPing, setProbingPing] = useState(false);
   const [localLanInfo, setLocalLanInfo] = useState<LocalLanMediumInfo | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
@@ -2142,13 +2203,285 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     return { x, y };
   };
 
+  const computeNormalizedFromClient = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0.5, y: 0.5 };
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    const y = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+    return { x, y };
+  };
+
+  const clampTouchPan = (panX: number, panY: number, zoom: number) => {
+    if (zoom <= 1.01) return { x: 0, y: 0 };
+    const vp = viewportRef.current;
+    const w = vp ? vp.clientWidth : window.innerWidth;
+    const h = vp ? vp.clientHeight : window.innerHeight;
+    const maxX = Math.max(0, (w * (zoom - 1)) / 2);
+    const maxY = Math.max(0, (h * (zoom - 1)) / 2);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, panX)),
+      y: Math.max(-maxY, Math.min(maxY, panY)),
+    };
+  };
+
+  const handleToggleTouchMode = () => {
+    const next: TouchControlMode = touchModeRef.current === 'trackpad' ? 'direct' : 'trackpad';
+    touchModeRef.current = next;
+    setTouchMode(next);
+    try {
+      localStorage.setItem('wangcontrol_touch_mode_v1', next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResetTouchZoom = () => {
+    touchZoomRef.current = 1;
+    touchPanRef.current = { x: 0, y: 0 };
+    setTouchZoom(1);
+    setTouchPan({ x: 0, y: 0 });
+  };
+
+  const clearTouchLongPress = () => {
+    const g = touchGestureRef.current;
+    if (g.longPressTimer !== null) {
+      window.clearTimeout(g.longPressTimer);
+      g.longPressTimer = null;
+    }
+  };
+
+  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (status !== 'connected' || !sessionRef.current) return;
+    const g = touchGestureRef.current;
+    clearTouchLongPress();
+    const now = performance.now();
+
+    if (e.touches.length >= 2) {
+      if (g.draggingLeft) {
+        const pt = trackpadCursorRef.current;
+        sessionRef.current.sendInput({ kind: 'mouse_up', button: 0, x: pt.x, y: pt.y });
+        g.draggingLeft = false;
+      }
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      g.mode = 'two';
+      g.pinchStartDist = Math.max(10, dist);
+      g.pinchStartZoom = touchZoomRef.current;
+      g.twoLastMidX = (t0.clientX + t1.clientX) / 2;
+      g.twoLastMidY = (t0.clientY + t1.clientY) / 2;
+      g.twoMoved = false;
+      g.twoStartAt = now;
+      return;
+    }
+
+    const t = e.touches[0];
+    if (!t) return;
+    g.mode = 'one';
+    g.startX = t.clientX;
+    g.startY = t.clientY;
+    g.lastX = t.clientX;
+    g.lastY = t.clientY;
+    g.startAt = now;
+    g.moved = false;
+    g.longPressFired = false;
+
+    if (touchModeRef.current === 'trackpad') {
+      // Double-tap-and-hold starts left-button drag in Trackpad mode
+      if (now - g.lastTapAt < 280) {
+        const pt = trackpadCursorRef.current;
+        sessionRef.current.sendInput({ kind: 'mouse_down', button: 0, x: pt.x, y: pt.y });
+        g.draggingLeft = true;
+      } else {
+        g.draggingLeft = false;
+      }
+    } else {
+      // Direct mode: sync cursor to touch point and arm 450ms long-press right-click
+      const norm = computeNormalizedFromClient(t.clientX, t.clientY);
+      trackpadCursorRef.current = norm;
+      setTrackpadCursor(norm);
+      lastMouseNormRef.current = { x: norm.x, y: norm.y, onCanvas: true };
+      sessionRef.current.sendInput({ kind: 'mouse_move', x: norm.x, y: norm.y });
+      g.draggingLeft = false;
+      const startClientX = t.clientX;
+      const startClientY = t.clientY;
+      g.longPressTimer = window.setTimeout(() => {
+        if (g.mode !== 'one' || g.moved || !sessionRef.current) return;
+        g.longPressFired = true;
+        const p = computeNormalizedFromClient(startClientX, startClientY);
+        sessionRef.current.sendInput({ kind: 'mouse_down', button: 2, x: p.x, y: p.y });
+        sessionRef.current.sendInput({ kind: 'mouse_up', button: 2, x: p.x, y: p.y });
+        const vpRect = viewportRef.current?.getBoundingClientRect();
+        if (vpRect) {
+          setLongPressRing({ x: startClientX - vpRect.left, y: startClientY - vpRect.top });
+          window.setTimeout(() => setLongPressRing(null), 420);
+        }
+      }, 450);
+    }
+  };
+
+  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    if (status !== 'connected' || !sessionRef.current) return;
+    const g = touchGestureRef.current;
+
+    if (e.touches.length >= 2) {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      const dx = midX - g.twoLastMidX;
+      const dy = midY - g.twoLastMidY;
+      if (Math.hypot(dx, dy) > 4 || Math.abs(dist - g.pinchStartDist) > 10) {
+        g.twoMoved = true;
+      }
+
+      const pinchRatio = dist / Math.max(10, g.pinchStartDist);
+      const pinchChanged = Math.abs(pinchRatio - 1) > 0.08;
+      if (pinchChanged || touchZoomRef.current > 1.02) {
+        const nextZoom = Math.max(1, Math.min(4, g.pinchStartZoom * pinchRatio));
+        const clampedZoom = nextZoom < 1.04 ? 1 : nextZoom;
+        const nextPan = clampTouchPan(touchPanRef.current.x + dx, touchPanRef.current.y + dy, clampedZoom);
+        touchZoomRef.current = clampedZoom;
+        touchPanRef.current = nextPan;
+        setTouchZoom(clampedZoom);
+        setTouchPan(nextPan);
+      } else if (Math.abs(dy) >= 2) {
+        // Two-finger vertical drag at 1x zoom -> smooth remote scroll wheel
+        sessionRef.current.sendInput({ kind: 'mouse_wheel', dx: -dx * 2, dy: -dy * 2.5 });
+      }
+      g.twoLastMidX = midX;
+      g.twoLastMidY = midY;
+      return;
+    }
+
+    if (g.mode !== 'one') return;
+    const t = e.touches[0];
+    if (!t) return;
+    const dx = t.clientX - g.lastX;
+    const dy = t.clientY - g.lastY;
+    const totalMove = Math.hypot(t.clientX - g.startX, t.clientY - g.startY);
+    if (totalMove > 9) {
+      g.moved = true;
+      clearTouchLongPress();
+    }
+    g.lastX = t.clientX;
+    g.lastY = t.clientY;
+
+    if (touchModeRef.current === 'trackpad') {
+      const canvas = canvasRef.current;
+      const rect = canvas?.getBoundingClientRect();
+      const baseW = Math.max(240, rect?.width || window.innerWidth);
+      const baseH = Math.max(240, rect?.height || window.innerHeight);
+      const speed = Math.hypot(dx, dy) > 14 ? 1.55 : 1.15;
+      const nx = Math.max(0, Math.min(1, trackpadCursorRef.current.x + (dx * speed) / baseW));
+      const ny = Math.max(0, Math.min(1, trackpadCursorRef.current.y + (dy * speed) / baseH));
+      trackpadCursorRef.current = { x: nx, y: ny };
+      setTrackpadCursor({ x: nx, y: ny });
+      lastMouseNormRef.current = { x: nx, y: ny, onCanvas: true };
+      const now = performance.now();
+      if (now - lastMoveTsRef.current >= 14) {
+        lastMoveTsRef.current = now;
+        sessionRef.current.sendInput({ kind: 'mouse_move', x: nx, y: ny });
+      }
+    } else if (!g.longPressFired) {
+      const norm = computeNormalizedFromClient(t.clientX, t.clientY);
+      if (g.moved && !g.draggingLeft) {
+        const startNorm = computeNormalizedFromClient(g.startX, g.startY);
+        sessionRef.current.sendInput({ kind: 'mouse_down', button: 0, x: startNorm.x, y: startNorm.y });
+        g.draggingLeft = true;
+      }
+      trackpadCursorRef.current = norm;
+      setTrackpadCursor(norm);
+      lastMouseNormRef.current = { x: norm.x, y: norm.y, onCanvas: true };
+      const now = performance.now();
+      if (now - lastMoveTsRef.current >= 14) {
+        lastMoveTsRef.current = now;
+        sessionRef.current.sendInput({ kind: 'mouse_move', x: norm.x, y: norm.y });
+      }
+    }
+  };
+
+  const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    lastTouchEndTsRef.current = performance.now();
+    clearTouchLongPress();
+    const g = touchGestureRef.current;
+    const sess = sessionRef.current;
+    const now = performance.now();
+
+    if (e.touches.length === 0) {
+      if (g.mode === 'two' && !g.twoMoved && now - g.twoStartAt < 280 && sess && status === 'connected') {
+        const pt = trackpadCursorRef.current;
+        sess.sendInput({ kind: 'mouse_down', button: 2, x: pt.x, y: pt.y });
+        sess.sendInput({ kind: 'mouse_up', button: 2, x: pt.x, y: pt.y });
+      } else if (g.mode === 'one' && sess && status === 'connected') {
+        if (g.draggingLeft) {
+          const pt = trackpadCursorRef.current;
+          sess.sendInput({ kind: 'mouse_up', button: 0, x: pt.x, y: pt.y });
+          g.draggingLeft = false;
+        } else if (!g.moved && !g.longPressFired && now - g.startAt < 320) {
+          void syncLocalClipboardToRemote(false);
+          const pt =
+            touchModeRef.current === 'trackpad'
+              ? trackpadCursorRef.current
+              : computeNormalizedFromClient(g.startX, g.startY);
+          trackpadCursorRef.current = pt;
+          setTrackpadCursor(pt);
+          sess.sendInput({ kind: 'mouse_move', x: pt.x, y: pt.y });
+          sess.sendInput({ kind: 'mouse_down', button: 0, x: pt.x, y: pt.y });
+          sess.sendInput({ kind: 'mouse_up', button: 0, x: pt.x, y: pt.y });
+          g.lastTapAt = now;
+        }
+      }
+      g.mode = 'none';
+      g.moved = false;
+      g.longPressFired = false;
+    }
+  };
+
+  const handleTouchRightClick = () => {
+    if (status !== 'connected' || !sessionRef.current) return;
+    const pt = trackpadCursorRef.current;
+    sessionRef.current.sendInput({ kind: 'mouse_down', button: 2, x: pt.x, y: pt.y });
+    sessionRef.current.sendInput({ kind: 'mouse_up', button: 2, x: pt.x, y: pt.y });
+  };
+
+  const handleTouchPasteSync = () => {
+    const sess = sessionRef.current;
+    if (status !== 'connected' || !sess) return;
+    void syncLocalClipboardToRemote(false).then((pushed) => {
+      const delayMs = pushed === 'image' ? 110 : pushed === 'text' ? 35 : 0;
+      const sendPaste = () => {
+        const mods = isMacHost
+          ? { ctrl: false, alt: false, shift: false, meta: true }
+          : { ctrl: true, alt: false, shift: false, meta: false };
+        const modCode = isMacHost ? 'MetaLeft' : 'ControlLeft';
+        const modKey = isMacHost ? 'Meta' : 'Control';
+        sess.sendInput({ kind: 'key_down', code: modCode, key: modKey, modifiers: mods });
+        sess.sendInput({ kind: 'key_down', code: 'KeyV', key: 'v', modifiers: mods });
+        sess.sendInput({ kind: 'key_up', code: 'KeyV', key: 'v', modifiers: mods });
+        sess.sendInput({
+          kind: 'key_up',
+          code: modCode,
+          key: modKey,
+          modifiers: { ctrl: false, alt: false, shift: false, meta: false },
+        });
+      };
+      if (delayMs > 0) window.setTimeout(sendPaste, delayMs);
+      else sendPaste();
+    });
+  };
+
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (performance.now() - lastTouchEndTsRef.current < 450) return;
     if (status !== 'connected' || !sessionRef.current) return;
     const now = performance.now();
     if (now - lastMoveTsRef.current < 16) return; // cap at ~60Hz
     lastMoveTsRef.current = now;
     const { x, y } = computeNormalizedCoords(e);
     lastMouseNormRef.current = { x, y, onCanvas: true };
+    trackpadCursorRef.current = { x, y };
     sessionRef.current.sendInput({ kind: 'mouse_move', x, y });
   };
 
@@ -2167,6 +2500,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (performance.now() - lastTouchEndTsRef.current < 450) return;
     e.preventDefault();
     if (imeModeRef.current === 'local') {
       // Anchor hidden Mac IME bridge right where the user clicked so the Chinese IME pre-edit pill
@@ -2193,6 +2527,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (performance.now() - lastTouchEndTsRef.current < 450) return;
     e.preventDefault();
     if (status !== 'connected' || !sessionRef.current) return;
     const { x, y } = computeNormalizedCoords(e);
@@ -4275,15 +4610,59 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               )}
             </>
           )}
-          <canvas
-            ref={canvasRef}
-            className="desktop-canvas"
-            onMouseMove={handleMouseMove}
-            onMouseDown={handleMouseDown}
-            onMouseUp={handleMouseUp}
-            onWheel={handleWheel}
-            onContextMenu={(e) => e.preventDefault()}
-          />
+          <div
+            className="desktop-canvas-stage"
+            style={
+              touchZoom > 1.01 || touchPan.x !== 0 || touchPan.y !== 0
+                ? {
+                    transform: `translate3d(${touchPan.x}px, ${touchPan.y}px, 0) scale(${touchZoom})`,
+                  }
+                : undefined
+            }
+          >
+            <canvas
+              ref={canvasRef}
+              className="desktop-canvas"
+              onMouseMove={handleMouseMove}
+              onMouseDown={handleMouseDown}
+              onMouseUp={handleMouseUp}
+              onWheel={handleWheel}
+              onTouchStart={handleCanvasTouchStart}
+              onTouchMove={handleCanvasTouchMove}
+              onTouchEnd={handleCanvasTouchEnd}
+              onTouchCancel={handleCanvasTouchEnd}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+            {isTouchEnv && touchMode === 'trackpad' && status === 'connected' && (
+              <div
+                className="touch-virtual-cursor"
+                style={{
+                  left: `${trackpadCursor.x * 100}%`,
+                  top: `${trackpadCursor.y * 100}%`,
+                }}
+                aria-hidden="true"
+              />
+            )}
+          </div>
+          {longPressRing && (
+            <div
+              className="touch-longpress-ring"
+              style={{ left: longPressRing.x, top: longPressRing.y }}
+              aria-hidden="true"
+            />
+          )}
+          {isTouchEnv && status === 'connected' && (
+            <TouchControlBar
+              touchMode={touchMode}
+              onToggleTouchMode={handleToggleTouchMode}
+              touchZoom={touchZoom}
+              onResetZoom={handleResetTouchZoom}
+              isMacHost={isMacHost}
+              onSendInput={(ev) => sessionRef.current?.sendInput(ev)}
+              onRightClick={handleTouchRightClick}
+              onPasteSync={handleTouchPasteSync}
+            />
+          )}
         </div>
 
         {dragOverDesktop && status === 'connected' && (

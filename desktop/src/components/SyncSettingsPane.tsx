@@ -12,8 +12,10 @@ import {
   Globe,
   KeyRound,
   Lock,
+  QrCode,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Unlock,
   Upload,
@@ -40,9 +42,14 @@ function formatSyncTime(ts: number): string {
 interface SyncSettingsPaneProps {
   vaultSync: VaultSyncApi;
   enabledRelayCount: number;
+  onOpenQrPairing?: (mode: 'show' | 'scan') => void;
 }
 
-export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, enabledRelayCount }) => {
+export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
+  vaultSync,
+  enabledRelayCount,
+  onOpenQrPairing,
+}) => {
   const { meta, unlocked, busy, relayResults, gdriveStatus } = vaultSync;
 
   const [passInput, setPassInput] = useState('');
@@ -213,6 +220,40 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({ vaultSync, e
           style={{ margin: 0 }}
         >
           {feedback.text}
+        </div>
+      )}
+
+      {/* Mobile / Tablet QR Quick Pairing Card */}
+      {onOpenQrPairing && (
+        <div className="settings-group-card">
+          <div className="settings-group-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Smartphone size={14} color="#60a5fa" />
+              <span className="settings-group-title">手机 / 平板扫码配对</span>
+            </div>
+            <span className="badge badge-blue">1 秒同步</span>
+          </div>
+          <div className="settings-group-desc">
+            在新安装的 Android 手机或平板上扫码，即可自动导入全部中转节点并拉取端到端加密主机库，免去手动输入密钥。
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onOpenQrPairing('show')}
+            >
+              <QrCode size={13} />
+              生成配对二维码
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onOpenQrPairing('scan')}
+            >
+              <Smartphone size={13} />
+              扫码 / 粘贴导入
+            </button>
+          </div>
         </div>
       )}
 

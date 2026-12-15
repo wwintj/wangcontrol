@@ -279,6 +279,7 @@ interface SettingsModalProps {
     }
   ) => Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }>; warnings?: string[] }>;
   vaultSync?: VaultSyncApi;
+  onOpenQrPairing?: (mode: 'show' | 'scan') => void;
   hiddenDevices?: Record<string, HiddenDeviceRecord>;
   liveOnlineDeviceIds?: string[];
   onRestoreHiddenDevice?: (deviceId: string) => void;
@@ -318,6 +319,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpgradeHost,
   onSyncRelaysToHosts,
   vaultSync,
+  onOpenQrPairing,
   hiddenDevices = {},
   liveOnlineDeviceIds = [],
   onRestoreHiddenDevice,
@@ -1850,7 +1852,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {activeTab === 'sync' && vaultSync && (
-              <SyncSettingsPane vaultSync={vaultSync} enabledRelayCount={enabledRelayCount} />
+              <SyncSettingsPane
+                vaultSync={vaultSync}
+                enabledRelayCount={enabledRelayCount}
+                onOpenQrPairing={onOpenQrPairing}
+              />
             )}
 
             {activeTab === 'update' && (
@@ -1865,8 +1871,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       <div className="update-hero-sub">
                         {updateInfo?.hasUpdate
-                          ? `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
-                          : '支持 Mac / Windows 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
+                          ? window.wangcontrol?.platform === 'android'
+                            ? `检测到新版本 v${updateInfo.latestVersion}，点击直接下载 APK 并调起系统覆盖更新`
+                            : `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
+                          : '支持 Mac / Windows / Android 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
                       </div>
                     </div>
                   </div>
