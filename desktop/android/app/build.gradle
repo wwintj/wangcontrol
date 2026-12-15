@@ -13,8 +13,8 @@ android {
         applicationId "com.wangcontrol.desktop"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 10625
-        versionName "1.6.25"
+        versionCode 10626
+        versionName "1.6.26"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

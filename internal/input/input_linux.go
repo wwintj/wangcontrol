@@ -4,6 +4,7 @@ package input
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"log"
 	"math"
@@ -74,9 +75,12 @@ type linuxInjector struct {
 	screenH       int
 	displayName   string
 	xauthPath     string
+	waylandDisp   string
+	xdgRuntimeDir string
 	xtestReady    bool
 	waylandMode   bool
 	lastProbeAt   time.Time
+	clipHelper    *x11ClipboardHelper
 	uinputPtr     *os.File // Separate pure absolute pointer/tablet device for libinput compatibility
 	uinputKbd     *os.File // Separate pure keyboard device for libinput compatibility
 	pressed       map[uint16]bool
@@ -173,11 +177,13 @@ func (l *linuxInjector) ensureUInputLocked() {
 }
 
 type desktopEnvProbe struct {
-	display   string
-	xauth     string
-	isWayland bool
-	uid       uint32
-	pid       int
+	display       string
+	xauth         string
+	waylandDisp   string
+	xdgRuntimeDir string
+	isWayland     bool
+	uid           uint32
+	pid           int
 }
 
 func probeActiveDesktopEnv() []desktopEnvProbe {
@@ -223,7 +229,7 @@ func probeActiveDesktopEnv() []desktopEnvProbe {
 		if err != nil {
 			continue
 		}
-		var disp, xauth, sessType, waylandDisp string
+		var disp, xauth, sessType, waylandDisp, xdgRuntimeDir string
 		for _, kv := range bytes.Split(envBytes, []byte{0}) {
 			s := string(kv)
 			if strings.HasPrefix(s, "DISPLAY=") {
@@ -234,15 +240,19 @@ func probeActiveDesktopEnv() []desktopEnvProbe {
 				sessType = strings.TrimPrefix(s, "XDG_SESSION_TYPE=")
 			} else if strings.HasPrefix(s, "WAYLAND_DISPLAY=") {
 				waylandDisp = strings.TrimPrefix(s, "WAYLAND_DISPLAY=")
+			} else if strings.HasPrefix(s, "XDG_RUNTIME_DIR=") {
+				xdgRuntimeDir = strings.TrimPrefix(s, "XDG_RUNTIME_DIR=")
 			}
 		}
 		if disp != "" || waylandDisp != "" {
 			out = append(out, desktopEnvProbe{
-				display:   disp,
-				xauth:     xauth,
-				isWayland: strings.EqualFold(sessType, "wayland") || waylandDisp != "",
-				uid:       uid,
-				pid:       pid,
+				display:       disp,
+				xauth:         xauth,
+				waylandDisp:   waylandDisp,
+				xdgRuntimeDir: xdgRuntimeDir,
+				isWayland:     strings.EqualFold(sessType, "wayland") || waylandDisp != "",
+				uid:           uid,
+				pid:           pid,
 			})
 		}
 	}
@@ -259,6 +269,10 @@ func probeActiveDesktopEnv() []desktopEnvProbe {
 }
 
 func (l *linuxInjector) resetX11Locked() {
+	if l.clipHelper != nil {
+		l.clipHelper.close()
+		l.clipHelper = nil
+	}
 	if l.conn != nil {
 		l.conn.Close()
 		l.conn = nil
@@ -278,8 +292,12 @@ func (l *linuxInjector) ensureX11() error {
 	probes := probeActiveDesktopEnv()
 	if len(probes) > 0 {
 		l.waylandMode = probes[0].isWayland
+		l.waylandDisp = probes[0].waylandDisp
+		l.xdgRuntimeDir = probes[0].xdgRuntimeDir
 	} else {
 		l.waylandMode = false
+		l.waylandDisp = ""
+		l.xdgRuntimeDir = ""
 	}
 
 	if l.conn != nil && l.xtestReady {
@@ -543,18 +561,7 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 
 	case "text_commit":
 		if ev.Text != "" {
-			if path, err := exec.LookPath("xdotool"); err == nil {
-				cmd := exec.Command(path, "type", "--clearmodifiers", "--delay", "1", ev.Text)
-				env := os.Environ()
-				if l.displayName != "" {
-					env = append(env, "DISPLAY="+l.displayName)
-				}
-				if l.xauthPath != "" {
-					env = append(env, "XAUTHORITY="+l.xauthPath)
-				}
-				cmd.Env = env
-				_ = cmd.Run()
-			}
+			l.commitTextLocked(useXTest, ev.Text)
 		}
 
 	case "action":
@@ -566,6 +573,156 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 		}
 	}
 	return nil
+}
+
+func (l *linuxInjector) sendKeyEdgeLocked(useXTest bool, kc uint16, down bool) {
+	if useXTest {
+		typ := byte(xproto.KeyRelease)
+		if down {
+			typ = byte(xproto.KeyPress)
+		}
+		if l.sendXTestChecked(typ, byte(kc+8), xproto.WindowNone, 0, 0) {
+			return
+		}
+	}
+	l.ensureUInputLocked()
+	val := int32(0)
+	if down {
+		val = 1
+	}
+	writeUInputEvent(l.uinputKbd, evKey, kc, val)
+	syncUInput(l.uinputKbd)
+}
+
+func (l *linuxInjector) sendCtrlVLocked(useXTest bool) {
+	// Release any held Shift/Alt/Meta so Chrome/GUI apps always see a clean Ctrl+V paste.
+	for _, modKC := range []uint16{42, 54, 56, 100, 125, 126} {
+		if l.pressed[modKC] {
+			l.sendKeyEdgeLocked(useXTest, modKC, false)
+			delete(l.pressed, modKC)
+		}
+	}
+	const (
+		kcCtrlLeft = uint16(29)
+		kcKeyV     = uint16(47)
+	)
+	l.sendKeyEdgeLocked(useXTest, kcCtrlLeft, true)
+	l.sendKeyEdgeLocked(useXTest, kcKeyV, true)
+	l.sendKeyEdgeLocked(useXTest, kcKeyV, false)
+	l.sendKeyEdgeLocked(useXTest, kcCtrlLeft, false)
+}
+
+func (l *linuxInjector) typeASCIILocked(useXTest bool, text string) {
+	const kcShiftLeft = uint16(42)
+	for _, r := range text {
+		kc, shift, ok := asciiToEvdev(r)
+		if !ok {
+			continue
+		}
+		if shift {
+			l.sendKeyEdgeLocked(useXTest, kcShiftLeft, true)
+		}
+		l.sendKeyEdgeLocked(useXTest, kc, true)
+		l.sendKeyEdgeLocked(useXTest, kc, false)
+		if shift {
+			l.sendKeyEdgeLocked(useXTest, kcShiftLeft, false)
+		}
+	}
+}
+
+func (l *linuxInjector) desktopCmdEnvLocked() []string {
+	env := os.Environ()
+	if l.displayName != "" {
+		env = append(env, "DISPLAY="+l.displayName)
+	}
+	if l.xauthPath != "" {
+		env = append(env, "XAUTHORITY="+l.xauthPath)
+	}
+	if l.waylandDisp != "" {
+		env = append(env, "WAYLAND_DISPLAY="+l.waylandDisp)
+	}
+	if l.xdgRuntimeDir != "" {
+		env = append(env, "XDG_RUNTIME_DIR="+l.xdgRuntimeDir)
+	}
+	return env
+}
+
+func (l *linuxInjector) runClipboardWriteLocked(text string, cmds [][]string) bool {
+	env := l.desktopCmdEnvLocked()
+	for _, spec := range cmds {
+		path, err := exec.LookPath(spec[0])
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		cmd := exec.CommandContext(ctx, path, spec[1:]...)
+		cmd.Env = env
+		cmd.Stdin = strings.NewReader(text)
+		// Explicitly discard stdout/stderr so background clipboard helpers like xclip never hang waiting on pipes.
+		cmd.Stdout = nil
+		cmd.Stderr = nil
+		err = cmd.Run()
+		cancel()
+		if err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *linuxInjector) commitTextLocked(useXTest bool, text string) {
+	// 1. Short pure-ASCII strings (English, URLs, digits, symbols): inject directly via native XTest/uinput in <1ms.
+	if len(text) <= 64 && isPureTypableASCII(text) {
+		l.typeASCIILocked(useXTest, text)
+		return
+	}
+
+	// 2. X11 Unicode / CJK fast path: pure-Go xgb ICCCM CLIPBOARD owner + native XTest Ctrl+V (~3ms, zero xdotool lag).
+	if useXTest && l.displayName != "" {
+		if l.clipHelper == nil || l.clipHelper.displayName != l.displayName || l.clipHelper.xauthPath != l.xauthPath {
+			if l.clipHelper != nil {
+				l.clipHelper.close()
+				l.clipHelper = nil
+			}
+			if helper, err := newX11ClipboardHelper(l.displayName, l.xauthPath); err == nil {
+				l.clipHelper = helper
+			} else {
+				log.Printf("[input:linux] xgb clipboard helper init failed on %s: %v", l.displayName, err)
+			}
+		}
+		if l.clipHelper != nil && l.clipHelper.setText(text) {
+			l.sendCtrlVLocked(true)
+			return
+		}
+		// Helper connection dropped — clear it and try CLI clipboard fallback below.
+		if l.clipHelper != nil {
+			l.clipHelper.close()
+			l.clipHelper = nil
+		}
+	}
+
+	// 3. Wayland (or X11 CLI clipboard fallback): wl-copy / xsel / xclip + native Ctrl+V.
+	if l.waylandMode {
+		if l.runClipboardWriteLocked(text, [][]string{{"wl-copy"}}) {
+			l.sendCtrlVLocked(false)
+			return
+		}
+	} else if l.runClipboardWriteLocked(text, [][]string{
+		{"xsel", "--clipboard", "--input"},
+		{"xclip", "-selection", "clipboard", "-i"},
+	}) {
+		l.sendCtrlVLocked(useXTest)
+		return
+	}
+
+	// 4. Absolute last resort: xdotool type (with timeout so it can never deadlock input mutex).
+	if path, err := exec.LookPath("xdotool"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
+		cmd := exec.CommandContext(ctx, path, "type", "--clearmodifiers", "--delay", "1", text)
+		cmd.Env = l.desktopCmdEnvLocked()
+		_ = cmd.Run()
+		cancel()
+	}
 }
 
 func (l *linuxInjector) releaseAllLocked() {
