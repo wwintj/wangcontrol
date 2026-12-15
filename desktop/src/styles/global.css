@@ -10212,8 +10212,65 @@ body.fleet-reordering * {
   top: 0;
   width: 1px;
   height: 1px;
+  font-size: 16px;
   opacity: 0;
   pointer-events: none;
+}
+
+.mobile-ime-pill {
+  z-index: 98;
+  pointer-events: none;
+}
+
+/* Auto-fading translucent Mini-Map shown while panning/zooming > 200% */
+.touch-zoom-minimap {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top, 0px));
+  right: max(10px, env(safe-area-inset-right, 0px));
+  width: 68px;
+  height: 38px;
+  border-radius: 6px;
+  background: rgba(11, 17, 32, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 90;
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.touch-zoom-minimap.visible {
+  opacity: 1;
+}
+
+.touch-zoom-minimap-box {
+  position: absolute;
+  border: 1.5px solid #60a5fa;
+  background: rgba(59, 130, 246, 0.24);
+  border-radius: 2px;
+  box-sizing: border-box;
+}
+
+.touch-zoom-minimap-dot {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #38bdf8;
+  transform: translate(-50%, -50%);
+}
+
+.touch-zoom-minimap-label {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: rgba(226, 232, 240, 0.85);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
 }
 
 .touch-dock {
@@ -10240,91 +10297,47 @@ body.fleet-reordering * {
   z-index: 105;
 }
 
-/* Hide top session toolbar temporarily while typing on a phone and reserve exact 40px bottom strip for the keyboard bar */
+/* Hide top session toolbar temporarily while typing on a phone and reserve exact 36px bottom strip for PC shortcut keys */
 .workspace-root.mobile-kbd-compact .session-toolbar {
   display: none !important;
 }
 
 .workspace-root.mobile-kbd-compact .desktop-viewport {
-  padding-bottom: 40px;
+  padding-bottom: 36px;
 }
 
-/* Ultra-slim 40px single-row mobile keyboard bar (always mounted so focus() runs synchronously inside user tap) */
-.touch-kbd-bar.closed {
-  position: fixed;
-  left: -9999px;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
+/* Ultra-slim 36px Pure PC Shortcut Bar right above Android soft keyboard */
 .touch-kbd-bar.open {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   width: 100%;
-  height: 40px;
-  padding: 4px max(6px, env(safe-area-inset-right, 0px)) 4px max(6px, env(safe-area-inset-left, 0px));
-  background: rgba(11, 17, 32, 0.96);
+  height: 36px;
+  padding: 3px max(6px, env(safe-area-inset-right, 0px)) 3px max(6px, env(safe-area-inset-left, 0px));
+  background: rgba(11, 17, 32, 0.94);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border-top: 1px solid rgba(148, 163, 184, 0.22);
-  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.42);
 }
 
-.touch-kbd-mode {
-  flex-shrink: 0;
-  width: 38px;
-  height: 30px;
-  border-radius: 7px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: rgba(30, 41, 59, 0.88);
-  color: #cbd5e1;
-  font-size: 11px;
-  font-weight: 700;
-  font-family: inherit;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.touch-kbd-mode.draft {
-  background: rgba(59, 130, 246, 0.28);
-  border-color: rgba(96, 165, 250, 0.55);
-  color: #dbeafe;
-}
-
-.touch-kbd-input {
+.touch-kbd-keys-scroll {
   flex: 1;
-  min-width: 88px;
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.26);
-  background: rgba(2, 6, 23, 0.86);
-  color: #f8fafc;
-  font-size: 13px;
-  font-family: inherit;
-  line-height: 30px;
-  outline: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.touch-kbd-input:focus {
-  border-color: rgba(96, 165, 250, 0.65);
-}
-
-.touch-kbd-input::placeholder {
-  color: rgba(148, 163, 184, 0.72);
-  font-size: 12px;
+.touch-kbd-keys-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .touch-kbd-btn {
   flex-shrink: 0;
-  height: 30px;
+  height: 28px;
   border-radius: 7px;
   border: 1px solid rgba(148, 163, 184, 0.22);
   background: rgba(30, 41, 59, 0.86);
@@ -10336,7 +10349,7 @@ body.fleet-reordering * {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  padding: 0 7px;
+  padding: 0 8px;
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
@@ -10350,8 +10363,8 @@ body.fleet-reordering * {
 
 .touch-kbd-btn.mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  padding: 0 6px;
-  min-width: 30px;
+  padding: 0 7px;
+  min-width: 34px;
 }
 
 .touch-kbd-btn.active {
@@ -10360,15 +10373,8 @@ body.fleet-reordering * {
   color: #ffffff;
 }
 
-.touch-kbd-btn.send {
-  background: #2563eb;
-  border-color: #60a5fa;
-  color: #ffffff;
-  padding: 0 9px;
-}
-
 .touch-kbd-btn.dismiss {
-  background: rgba(51, 65, 85, 0.76);
+  background: rgba(51, 65, 85, 0.8);
   color: #cbd5e1;
 }
 

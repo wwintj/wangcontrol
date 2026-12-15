@@ -363,6 +363,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [touchPan, setTouchPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [landscapeLocked, setLandscapeLocked] = useState(false);
   const [touchKeyboardOpen, setTouchKeyboardOpen] = useState(false);
+  const [mobileImePreedit, setMobileImePreedit] = useState('');
+  const [showZoomMinimap, setShowZoomMinimap] = useState(false);
+  const minimapHideTimerRef = useRef<number | null>(null);
   const touchKeyboardOpenRef = useRef(false);
   touchKeyboardOpenRef.current = touchKeyboardOpen;
   const touchZoomRef = useRef(1);
@@ -2239,7 +2242,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const vpH = vp ? vp.clientHeight : window.innerHeight;
     const baseW = canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW;
     const baseH = canvas && canvas.offsetHeight > 0 ? canvas.offsetHeight : vpH;
-    const bottomInset = bottomInsetOverride ?? (touchKeyboardOpenRef.current ? 44 : 0);
+    const bottomInset = bottomInsetOverride ?? (touchKeyboardOpenRef.current ? 38 : 0);
     const maxX = Math.max(0, (baseW * zoom - vpW) / 2);
     const maxY = Math.max(0, (baseH * zoom - vpH) / 2);
     const minY = -(maxY + bottomInset);
@@ -2248,6 +2251,32 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       y: Math.max(minY, Math.min(maxY, panY)),
     };
   };
+
+  const MAX_TOUCH_ZOOM = 10;
+
+  const flashZoomMinimap = (zoomVal?: number) => {
+    const z = zoomVal ?? touchZoomRef.current;
+    if (z <= 2.02) {
+      if (minimapHideTimerRef.current) {
+        window.clearTimeout(minimapHideTimerRef.current);
+        minimapHideTimerRef.current = null;
+      }
+      setShowZoomMinimap(false);
+      return;
+    }
+    setShowZoomMinimap(true);
+    if (minimapHideTimerRef.current) window.clearTimeout(minimapHideTimerRef.current);
+    minimapHideTimerRef.current = window.setTimeout(() => {
+      setShowZoomMinimap(false);
+      minimapHideTimerRef.current = null;
+    }, 1100);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (minimapHideTimerRef.current) window.clearTimeout(minimapHideTimerRef.current);
+    };
+  }, []);
 
   // Gently pan zoomed viewport whenever trackpad cursor approaches the visible screen edges
   const autoPanForTrackpadCursor = (nx: number, ny: number) => {
@@ -2258,11 +2287,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (!vp || !canvas || canvas.offsetWidth <= 0 || canvas.offsetHeight <= 0) return;
     const vpW = vp.clientWidth;
     const vpH = vp.clientHeight;
-    const bottomInset = touchKeyboardOpenRef.current ? 44 : 0;
+    const bottomInset = touchKeyboardOpenRef.current ? 38 : 0;
     const usableH = Math.max(80, vpH - bottomInset);
     const curPan = touchPanRef.current;
     const screenX = vpW / 2 + (nx - 0.5) * canvas.offsetWidth * zoom + curPan.x;
-    const screenY = vpH / 2 + (ny - 0.5) * canvas.offsetHeight * zoom + curPan.y;
+    const screenY = usableH / 2 + (ny - 0.5) * canvas.offsetHeight * zoom + curPan.y;
     const marginX = Math.min(60, vpW * 0.14);
     const marginY = Math.min(48, usableH * 0.18);
     let nextX = curPan.x;
@@ -2276,6 +2305,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       if (clamped.x !== curPan.x || clamped.y !== curPan.y) {
         touchPanRef.current = clamped;
         setTouchPan(clamped);
+        flashZoomMinimap(zoom);
       }
     }
   };
@@ -2296,11 +2326,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     touchPanRef.current = { x: 0, y: 0 };
     setTouchZoom(1);
     setTouchPan({ x: 0, y: 0 });
+    flashZoomMinimap(1);
   };
 
   const applyTouchZoomLevel = (rawZoom: number, anchorNorm?: { x: number; y: number }) => {
     const prevZoom = touchZoomRef.current;
-    const clampedZoom = rawZoom < 1.04 ? 1 : Math.min(4, Math.round(rawZoom * 100) / 100);
+    const clampedZoom = rawZoom < 1.04 ? 1 : Math.min(MAX_TOUCH_ZOOM, Math.round(rawZoom * 100) / 100);
     let targetPanX = touchPanRef.current.x;
     let targetPanY = touchPanRef.current.y;
     if (clampedZoom <= 1.01) {
@@ -2324,6 +2355,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     touchPanRef.current = nextPan;
     setTouchZoom(clampedZoom);
     setTouchPan(nextPan);
+    flashZoomMinimap(clampedZoom);
   };
 
   // Never forcibly change the user's zoom or jump the viewport when opening/closing the soft keyboard:
@@ -2331,9 +2363,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const handleTouchKeyboardOpenChange = (open: boolean) => {
     touchKeyboardOpenRef.current = open;
     setTouchKeyboardOpen(open);
+    if (!open) setMobileImePreedit('');
     window.setTimeout(() => {
       if (touchZoomRef.current > 1.04) {
-        const clamped = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, touchZoomRef.current, open ? 44 : 0);
+        const clamped = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, touchZoomRef.current, open ? 38 : 0);
         if (clamped.x !== touchPanRef.current.x || clamped.y !== touchPanRef.current.y) {
           touchPanRef.current = clamped;
           setTouchPan(clamped);
@@ -2347,7 +2380,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const onResize = () => {
       window.requestAnimationFrame(() => {
         if (touchZoomRef.current > 1.04) {
-          const clamped = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, touchZoomRef.current, 44);
+          const clamped = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, touchZoomRef.current, 38);
           if (clamped.x !== touchPanRef.current.x || clamped.y !== touchPanRef.current.y) {
             touchPanRef.current = clamped;
             setTouchPan(clamped);
@@ -2368,16 +2401,28 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     const vp = viewportRef.current;
     const canvas = canvasRef.current;
     const vpW = vp ? vp.clientWidth : window.innerWidth;
+    const vpH = vp ? vp.clientHeight : window.innerHeight;
     const baseW = canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW;
-    // In 20:9 landscape showing a 16:9 desktop, tier 1 fills the full width (~122%~130%); in portrait, jumps to 150%.
-    const fillTier = vpW > baseW * 1.06 ? Math.min(1.55, Math.max(1.18, Math.round((vpW / baseW) * 100) / 100)) : 1.5;
-    if (cur < fillTier - 0.06) applyTouchZoomLevel(fillTier);
-    else if (cur < 1.72) applyTouchZoomLevel(1.8);
-    else handleResetTouchZoom();
+    const isLandscapeVp = vpW > vpH;
+    if (isLandscapeVp) {
+      // Landscape 4K tiers: 100% -> fill width (~125%) -> 250% -> 450% -> 100%
+      const fillTier = vpW > baseW * 1.06 ? Math.min(1.55, Math.max(1.18, Math.round((vpW / baseW) * 100) / 100)) : 1.5;
+      if (cur < fillTier - 0.06) applyTouchZoomLevel(fillTier);
+      else if (cur < 2.35) applyTouchZoomLevel(2.5);
+      else if (cur < 4.25) applyTouchZoomLevel(4.5);
+      else handleResetTouchZoom();
+    } else {
+      // Portrait 4K tiers: 100% -> 250% -> 500% -> 100%
+      if (cur < 2.3) applyTouchZoomLevel(2.5);
+      else if (cur < 4.7) applyTouchZoomLevel(5.0);
+      else handleResetTouchZoom();
+    }
   };
 
-  const handleStepTouchZoom = (delta: number) => {
-    applyTouchZoomLevel(touchZoomRef.current + delta);
+  const handleStepTouchZoom = (direction: 1 | -1) => {
+    const cur = touchZoomRef.current;
+    const next = direction > 0 ? cur * 1.35 : cur / 1.35;
+    applyTouchZoomLevel(next);
   };
 
   const canRotateNative = Boolean(window.wangcontrol?.setOrientation);
@@ -2573,7 +2618,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       if (g.twoIntent === 'pinch') {
         const prevZoom = touchZoomRef.current;
         const pinchRatio = dist / Math.max(10, g.pinchStartDist);
-        const nextZoom = Math.max(1, Math.min(4, g.pinchStartZoom * pinchRatio));
+        const nextZoom = Math.max(1, Math.min(MAX_TOUCH_ZOOM, g.pinchStartZoom * pinchRatio));
         const clampedZoom = nextZoom < 1.04 ? 1 : nextZoom;
         // Anchor zoom smoothly around the midpoint between both fingers
         const vpRect = viewportRef.current?.getBoundingClientRect();
@@ -2587,6 +2632,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         touchPanRef.current = nextPan;
         setTouchZoom(clampedZoom);
         setTouchPan(nextPan);
+        flashZoomMinimap(clampedZoom);
       } else if (g.twoIntent === 'pan') {
         const nextPan = clampTouchPan(
           touchPanRef.current.x + dx,
@@ -2595,6 +2641,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         );
         touchPanRef.current = nextPan;
         setTouchPan(nextPan);
+        flashZoomMinimap(touchZoomRef.current);
       } else if (g.twoIntent === 'scroll' && (Math.abs(dy) >= 2 || Math.abs(dx) >= 2)) {
         // Two-finger drag at 1x zoom -> smooth remote scroll wheel
         sessionRef.current.sendInput({ kind: 'mouse_wheel', dx: -dx * 2, dy: -dy * 2.5 });
@@ -2646,6 +2693,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           );
           touchPanRef.current = nextPan;
           setTouchPan(nextPan);
+          flashZoomMinimap(touchZoomRef.current);
         }
         return;
       }
@@ -4921,11 +4969,76 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                 style={{
                   left: `${trackpadCursor.x * 100}%`,
                   top: `${trackpadCursor.y * 100}%`,
+                  transform: `translate(-50%, -50%) scale(${1 / Math.max(1, touchZoom)})`,
                 }}
                 aria-hidden="true"
               />
             )}
           </div>
+          {isTouchEnv && status === 'connected' && mobileImePreedit && (() => {
+            const vp = viewportRef.current;
+            const canvas = canvasRef.current;
+            const vpW = vp ? vp.clientWidth : window.innerWidth;
+            const vpH = vp ? vp.clientHeight : window.innerHeight;
+            const usableH = Math.max(60, vpH - (touchKeyboardOpen ? 36 : 0));
+            const baseW = canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW;
+            const baseH = canvas && canvas.offsetHeight > 0 ? canvas.offsetHeight : usableH;
+            const curX = vpW / 2 + (trackpadCursor.x - 0.5) * baseW * touchZoom + touchPan.x;
+            const curY = usableH / 2 + (trackpadCursor.y - 0.5) * baseH * touchZoom + touchPan.y;
+            const pillLeft = Math.max(10, Math.min(Math.max(10, vpW - 148), Math.round(curX)));
+            const pillTop = curY > 44
+              ? Math.round(curY - 36)
+              : Math.min(Math.max(8, usableH - 34), Math.round(curY + 18));
+            return (
+              <div
+                className="ime-preedit-pill mobile-ime-pill"
+                style={{ left: `${pillLeft}px`, top: `${pillTop}px` }}
+                aria-live="polite"
+              >
+                <span className="ime-preedit-text">{mobileImePreedit}</span>
+                <span className="ime-preedit-caret" />
+              </div>
+            );
+          })()}
+          {isTouchEnv && status === 'connected' && touchZoom > 2.02 && (() => {
+            const vp = viewportRef.current;
+            const canvas = canvasRef.current;
+            const vpW = vp ? vp.clientWidth : window.innerWidth;
+            const vpH = vp ? vp.clientHeight : window.innerHeight;
+            const usableH = Math.max(60, vpH - (touchKeyboardOpen ? 36 : 0));
+            const scaledW = Math.max(1, (canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW) * touchZoom);
+            const scaledH = Math.max(1, (canvas && canvas.offsetHeight > 0 ? canvas.offsetHeight : usableH) * touchZoom);
+            const canvasLeft = vpW / 2 - scaledW / 2 + touchPan.x;
+            const canvasTop = usableH / 2 - scaledH / 2 + touchPan.y;
+            const visL = Math.max(0, Math.min(1, (0 - canvasLeft) / scaledW));
+            const visR = Math.max(visL, Math.min(1, (vpW - canvasLeft) / scaledW));
+            const visT = Math.max(0, Math.min(1, (0 - canvasTop) / scaledH));
+            const visB = Math.max(visT, Math.min(1, (usableH - canvasTop) / scaledH));
+            return (
+              <div
+                className={`touch-zoom-minimap ${showZoomMinimap ? 'visible' : ''}`}
+                aria-hidden="true"
+              >
+                <div
+                  className="touch-zoom-minimap-box"
+                  style={{
+                    left: `${visL * 100}%`,
+                    top: `${visT * 100}%`,
+                    width: `${Math.max(8, (visR - visL) * 100)}%`,
+                    height: `${Math.max(10, (visB - visT) * 100)}%`,
+                  }}
+                />
+                <div
+                  className="touch-zoom-minimap-dot"
+                  style={{
+                    left: `${trackpadCursor.x * 100}%`,
+                    top: `${trackpadCursor.y * 100}%`,
+                  }}
+                />
+                <span className="touch-zoom-minimap-label">{Math.round(touchZoom * 100)}%</span>
+              </div>
+            );
+          })()}
           {longPressRing && (
             <div
               className="touch-longpress-ring"
@@ -4938,6 +5051,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               touchMode={touchMode}
               onToggleTouchMode={handleToggleTouchMode}
               touchZoom={touchZoom}
+              maxZoom={MAX_TOUCH_ZOOM}
               onCycleZoom={handleCycleTouchZoom}
               onStepZoom={handleStepTouchZoom}
               onResetZoom={handleResetTouchZoom}
@@ -4949,6 +5063,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               onRightClick={handleTouchRightClick}
               onPasteSync={handleTouchPasteSync}
               onKeyboardOpenChange={handleTouchKeyboardOpenChange}
+              onPreeditChange={setMobileImePreedit}
             />
           )}
         </div>
