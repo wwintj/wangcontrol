@@ -10240,9 +10240,13 @@ body.fleet-reordering * {
   z-index: 105;
 }
 
-/* Hide top session toolbar temporarily while typing on a phone so remote desktop gets maximum vertical room */
+/* Hide top session toolbar temporarily while typing on a phone and reserve exact 40px bottom strip for the keyboard bar */
 .workspace-root.mobile-kbd-compact .session-toolbar {
   display: none !important;
+}
+
+.workspace-root.mobile-kbd-compact .desktop-viewport {
+  padding-bottom: 40px;
 }
 
 /* Ultra-slim 40px single-row mobile keyboard bar (always mounted so focus() runs synchronously inside user tap) */

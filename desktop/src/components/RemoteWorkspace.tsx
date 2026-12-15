@@ -365,12 +365,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const [touchKeyboardOpen, setTouchKeyboardOpen] = useState(false);
   const touchKeyboardOpenRef = useRef(false);
   touchKeyboardOpenRef.current = touchKeyboardOpen;
-  const preKeyboardViewRef = useRef<{ active: boolean; zoom: number; pan: { x: number; y: number } }>({
-    active: false,
-    zoom: 1,
-    pan: { x: 0, y: 0 },
-  });
-  const kbdUserAdjustedPanRef = useRef(false);
   const touchZoomRef = useRef(1);
   touchZoomRef.current = touchZoom;
   const touchPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -2332,63 +2326,34 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     setTouchPan(nextPan);
   };
 
-  // Focus the zoomed canvas onto the active remote input cursor right above the 38px mobile keyboard bar
-  const focusViewportOnCursorForKeyboard = () => {
-    if (!touchKeyboardOpenRef.current || kbdUserAdjustedPanRef.current) return;
-    const vp = viewportRef.current;
-    const canvas = canvasRef.current;
-    if (!vp || !canvas || canvas.offsetWidth <= 0 || canvas.offsetHeight <= 0) return;
-    const vpW = vp.clientWidth;
-    const vpH = vp.clientHeight;
-    const baseW = canvas.offsetWidth;
-    const baseH = canvas.offsetHeight;
-    const preZoom = preKeyboardViewRef.current.active ? preKeyboardViewRef.current.zoom : touchZoomRef.current;
-    const fillWidthZoom = (vpW * 0.96) / Math.max(120, baseW);
-    const desiredZoom = Math.min(2.6, Math.max(preZoom, fillWidthZoom, 1.55));
-    const clampedZoom = Math.round(desiredZoom * 100) / 100;
-    const pt = trackpadCursorRef.current;
-    const targetOffsetY = -Math.min(22, vpH * 0.14);
-    const rawPanX = -(pt.x - 0.5) * baseW * clampedZoom;
-    const rawPanY = targetOffsetY - (pt.y - 0.5) * baseH * clampedZoom;
-    const nextPan = clampTouchPan(rawPanX, rawPanY, clampedZoom, 44);
-    touchZoomRef.current = clampedZoom;
-    touchPanRef.current = nextPan;
-    setTouchZoom(clampedZoom);
-    setTouchPan(nextPan);
-  };
-
+  // Never forcibly change the user's zoom or jump the viewport when opening/closing the soft keyboard:
+  // only re-clamp existing pan gently if the viewport resizes while zoomed.
   const handleTouchKeyboardOpenChange = (open: boolean) => {
     touchKeyboardOpenRef.current = open;
     setTouchKeyboardOpen(open);
-    if (open) {
-      if (!preKeyboardViewRef.current.active) {
-        preKeyboardViewRef.current = {
-          active: true,
-          zoom: touchZoomRef.current,
-          pan: { ...touchPanRef.current },
-        };
+    window.setTimeout(() => {
+      if (touchZoomRef.current > 1.04) {
+        const clamped = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, touchZoomRef.current, open ? 44 : 0);
+        if (clamped.x !== touchPanRef.current.x || clamped.y !== touchPanRef.current.y) {
+          touchPanRef.current = clamped;
+          setTouchPan(clamped);
+        }
       }
-      kbdUserAdjustedPanRef.current = false;
-      window.setTimeout(() => focusViewportOnCursorForKeyboard(), 120);
-      window.setTimeout(() => focusViewportOnCursorForKeyboard(), 340);
-    } else if (preKeyboardViewRef.current.active) {
-      const saved = preKeyboardViewRef.current;
-      preKeyboardViewRef.current = { active: false, zoom: 1, pan: { x: 0, y: 0 } };
-      kbdUserAdjustedPanRef.current = false;
-      window.setTimeout(() => {
-        const restoredPan = clampTouchPan(saved.pan.x, saved.pan.y, saved.zoom, 0);
-        touchZoomRef.current = saved.zoom;
-        touchPanRef.current = restoredPan;
-        setTouchZoom(saved.zoom);
-        setTouchPan(restoredPan);
-      }, 140);
-    }
+    }, 180);
   };
 
   useEffect(() => {
     if (!touchKeyboardOpen) return;
     const onResize = () => {
-      window.requestAnimationFrame(() => focusViewportOnCursorForKeyboard());
+      window.requestAnimationFrame(() => {
+        if (touchZoomRef.current > 1.04) {
+          const clamped = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, touchZoomRef.current, 44);
+          if (clamped.x !== touchPanRef.current.x || clamped.y !== touchPanRef.current.y) {
+            touchPanRef.current = clamped;
+            setTouchPan(clamped);
+          }
+        }
+      });
     };
     window.visualViewport?.addEventListener('resize', onResize);
     window.addEventListener('resize', onResize);
@@ -2606,7 +2571,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       }
 
       if (g.twoIntent === 'pinch') {
-        if (touchKeyboardOpenRef.current) kbdUserAdjustedPanRef.current = true;
         const prevZoom = touchZoomRef.current;
         const pinchRatio = dist / Math.max(10, g.pinchStartDist);
         const nextZoom = Math.max(1, Math.min(4, g.pinchStartZoom * pinchRatio));
@@ -2624,7 +2588,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
         setTouchZoom(clampedZoom);
         setTouchPan(nextPan);
       } else if (g.twoIntent === 'pan') {
-        if (touchKeyboardOpenRef.current) kbdUserAdjustedPanRef.current = true;
         const nextPan = clampTouchPan(
           touchPanRef.current.x + dx,
           touchPanRef.current.y + dy,
@@ -2676,7 +2639,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       if (!g.draggingLeft && touchZoomRef.current > 1.04) {
         if (g.moved || g.panningCanvas) {
           g.panningCanvas = true;
-          if (touchKeyboardOpenRef.current) kbdUserAdjustedPanRef.current = true;
           const nextPan = clampTouchPan(
             touchPanRef.current.x + dx,
             touchPanRef.current.y + dy,
