@@ -38,7 +38,8 @@ interface TouchControlBarProps {
   onSendInput: (ev: InputEvent) => void;
   onRightClick: () => void;
   onPasteSync: () => void;
-  onKeyboardOpenChange?: (open: boolean) => void;
+  keyboardOpen: boolean;
+  onKeyboardOpenChange: (open: boolean) => void;
   onPreeditChange?: (text: string) => void;
 }
 
@@ -59,11 +60,11 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
   onSendInput,
   onRightClick,
   onPasteSync,
+  keyboardOpen,
   onKeyboardOpenChange,
   onPreeditChange,
 }) => {
   const [dockState, setDockState] = useState<'orb' | 'mini' | 'expanded'>('mini');
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [stickyCtrl, setStickyCtrl] = useState(false);
   const [stickyAlt, setStickyAlt] = useState(false);
   const [stickyShift, setStickyShift] = useState(false);
@@ -132,10 +133,9 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
   };
 
   const setKeyboardState = (open: boolean) => {
-    setKeyboardOpen((prev) => {
-      if (prev !== open) onKeyboardOpenChange?.(open);
-      return open;
-    });
+    if (open !== keyboardOpen) {
+      onKeyboardOpenChange(open);
+    }
   };
 
   const openSoftKeyboard = () => {

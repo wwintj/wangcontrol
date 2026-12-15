@@ -2376,6 +2376,16 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   };
 
   useEffect(() => {
+    if (status !== 'connected' || !visible || tab.activeView !== 'desktop') {
+      if (touchKeyboardOpenRef.current) {
+        touchKeyboardOpenRef.current = false;
+        setTouchKeyboardOpen(false);
+      }
+      setMobileImePreedit('');
+    }
+  }, [status, visible, tab.activeView]);
+
+  useEffect(() => {
     if (!touchKeyboardOpen) return;
     const onResize = () => {
       window.requestAnimationFrame(() => {
@@ -5062,6 +5072,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               onSendInput={(ev) => sessionRef.current?.sendInput(ev)}
               onRightClick={handleTouchRightClick}
               onPasteSync={handleTouchPasteSync}
+              keyboardOpen={touchKeyboardOpen}
               onKeyboardOpenChange={handleTouchKeyboardOpenChange}
               onPreeditChange={setMobileImePreedit}
             />

@@ -10297,11 +10297,7 @@ body.fleet-reordering * {
   z-index: 105;
 }
 
-/* Hide top session toolbar temporarily while typing on a phone and reserve exact 36px bottom strip for PC shortcut keys */
-.workspace-root.mobile-kbd-compact .session-toolbar {
-  display: none !important;
-}
-
+/* Reserve exact 36px bottom strip for the PC shortcut bar while typing on a phone (never hide the top session toolbar!) */
 .workspace-root.mobile-kbd-compact .desktop-viewport {
   padding-bottom: 36px;
 }

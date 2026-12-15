@@ -77,6 +77,8 @@ type linuxInjector struct {
 	xauthPath     string
 	waylandDisp   string
 	xdgRuntimeDir string
+	desktopUID    uint32
+	desktopGID    uint32
 	xtestReady    bool
 	waylandMode   bool
 	lastProbeAt   time.Time
@@ -183,6 +185,7 @@ type desktopEnvProbe struct {
 	xdgRuntimeDir string
 	isWayland     bool
 	uid           uint32
+	gid           uint32
 	pid           int
 }
 
@@ -219,10 +222,11 @@ func probeActiveDesktopEnv() []desktopEnvProbe {
 		if !wantNames[comm] {
 			continue
 		}
-		var uid uint32
+		var uid, gid uint32
 		if fi, err := os.Stat(procDir); err == nil {
 			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
 				uid = st.Uid
+				gid = st.Gid
 			}
 		}
 		envBytes, err := os.ReadFile(filepath.Join(procDir, "environ"))
@@ -252,6 +256,7 @@ func probeActiveDesktopEnv() []desktopEnvProbe {
 				xdgRuntimeDir: xdgRuntimeDir,
 				isWayland:     strings.EqualFold(sessType, "wayland") || waylandDisp != "",
 				uid:           uid,
+				gid:           gid,
 				pid:           pid,
 			})
 		}
@@ -294,10 +299,14 @@ func (l *linuxInjector) ensureX11() error {
 		l.waylandMode = probes[0].isWayland
 		l.waylandDisp = probes[0].waylandDisp
 		l.xdgRuntimeDir = probes[0].xdgRuntimeDir
+		l.desktopUID = probes[0].uid
+		l.desktopGID = probes[0].gid
 	} else {
 		l.waylandMode = false
 		l.waylandDisp = ""
 		l.xdgRuntimeDir = ""
+		l.desktopUID = 0
+		l.desktopGID = 0
 	}
 
 	if l.conn != nil && l.xtestReady {
@@ -607,7 +616,9 @@ func (l *linuxInjector) sendCtrlVLocked(useXTest bool) {
 		kcKeyV     = uint16(47)
 	)
 	l.sendKeyEdgeLocked(useXTest, kcCtrlLeft, true)
+	time.Sleep(6 * time.Millisecond)
 	l.sendKeyEdgeLocked(useXTest, kcKeyV, true)
+	time.Sleep(6 * time.Millisecond)
 	l.sendKeyEdgeLocked(useXTest, kcKeyV, false)
 	l.sendKeyEdgeLocked(useXTest, kcCtrlLeft, false)
 }
@@ -657,6 +668,11 @@ func (l *linuxInjector) runClipboardWriteLocked(text string, cmds [][]string) bo
 		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 		cmd := exec.CommandContext(ctx, path, spec[1:]...)
 		cmd.Env = env
+		if os.Geteuid() == 0 && l.desktopUID >= 1000 && spec[0] == "wl-copy" {
+			cmd.SysProcAttr = &syscall.SysProcAttr{
+				Credential: &syscall.Credential{Uid: l.desktopUID, Gid: l.desktopGID},
+			}
+		}
 		cmd.Stdin = strings.NewReader(text)
 		// Explicitly discard stdout/stderr so background clipboard helpers like xclip never hang waiting on pipes.
 		cmd.Stdout = nil
@@ -677,8 +693,15 @@ func (l *linuxInjector) commitTextLocked(useXTest bool, text string) {
 		return
 	}
 
-	// 2. X11 Unicode / CJK fast path: pure-Go xgb ICCCM CLIPBOARD owner + native XTest Ctrl+V (~3ms, zero xdotool lag).
-	if useXTest && l.displayName != "" {
+	// 2. Wayland native wl-copy fast path (if wl-copy is installed on Wayland sessions).
+	if l.waylandMode && l.runClipboardWriteLocked(text, [][]string{{"wl-copy"}}) {
+		l.sendCtrlVLocked(false)
+		return
+	}
+
+	// 3. X11 / XWayland Unicode & CJK fast path: pure-Go xgb ICCCM CLIPBOARD owner + native Ctrl+V (~15ms, zero xdotool lag).
+	// Works on pure X11 (XTest Ctrl+V) AND Ubuntu Wayland/XWayland (uinput Ctrl+V) with zero external packages needed.
+	if l.displayName != "" {
 		if l.clipHelper == nil || l.clipHelper.displayName != l.displayName || l.clipHelper.xauthPath != l.xauthPath {
 			if l.clipHelper != nil {
 				l.clipHelper.close()
@@ -691,7 +714,11 @@ func (l *linuxInjector) commitTextLocked(useXTest bool, text string) {
 			}
 		}
 		if l.clipHelper != nil && l.clipHelper.setText(text) {
-			l.sendCtrlVLocked(true)
+			if l.waylandMode {
+				// Brief pause lets Mutter's XWayland bridge observe SelectionOwnerNotify before uinput Ctrl+V.
+				time.Sleep(10 * time.Millisecond)
+			}
+			l.sendCtrlVLocked(useXTest)
 			return
 		}
 		// Helper connection dropped — clear it and try CLI clipboard fallback below.
@@ -701,13 +728,8 @@ func (l *linuxInjector) commitTextLocked(useXTest bool, text string) {
 		}
 	}
 
-	// 3. Wayland (or X11 CLI clipboard fallback): wl-copy / xsel / xclip + native Ctrl+V.
-	if l.waylandMode {
-		if l.runClipboardWriteLocked(text, [][]string{{"wl-copy"}}) {
-			l.sendCtrlVLocked(false)
-			return
-		}
-	} else if l.runClipboardWriteLocked(text, [][]string{
+	// 4. X11 CLI clipboard fallback: xsel / xclip + native Ctrl+V.
+	if l.runClipboardWriteLocked(text, [][]string{
 		{"xsel", "--clipboard", "--input"},
 		{"xclip", "-selection", "clipboard", "-i"},
 	}) {
@@ -715,8 +737,9 @@ func (l *linuxInjector) commitTextLocked(useXTest bool, text string) {
 		return
 	}
 
-	// 4. Absolute last resort: xdotool type (with timeout so it can never deadlock input mutex).
+	// 5. Absolute last resort: xdotool type (with timeout so it can never deadlock input mutex).
 	if path, err := exec.LookPath("xdotool"); err == nil {
+		log.Printf("[input:linux] text_commit falling back to xdotool on %s (wayland=%v)", l.displayName, l.waylandMode)
 		ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
 		cmd := exec.CommandContext(ctx, path, "type", "--clearmodifiers", "--delay", "1", text)
 		cmd.Env = l.desktopCmdEnvLocked()

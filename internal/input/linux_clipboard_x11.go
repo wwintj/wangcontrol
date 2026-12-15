@@ -70,7 +70,7 @@ func newX11ClipboardHelper(displayName, xauthPath string) (*x11ClipboardHelper, 
 		conn, 0, wid, scr.Root,
 		0, 0, 1, 1, 0,
 		xproto.WindowClassInputOnly,
-		scr.RootVisual,
+		xproto.WindowClassCopyFromParent,
 		0, nil,
 	).Check(); err != nil {
 		conn.Close()
