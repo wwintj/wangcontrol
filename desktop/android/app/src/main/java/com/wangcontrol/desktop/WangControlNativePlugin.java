@@ -9,6 +9,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
@@ -88,7 +89,7 @@ import org.json.JSONObject;
 public class WangControlNativePlugin extends Plugin {
 
     private static final String DEFAULT_GITHUB_REPO = "wwintj/wangcontrol";
-    private static final String FALLBACK_VERSION = "1.6.20";
+    private static final String FALLBACK_VERSION = "1.6.21";
     private static final String VAULT_PREFS = "wangcontrol_vault_secrets";
     private static final String KEYSTORE_ALIAS = "wangcontrol_vault_aes_key";
 
@@ -1680,6 +1681,25 @@ public class WangControlNativePlugin extends Plugin {
     // Immersive Fullscreen Toggle
     // =========================================================================
 
+    private void applyImmersiveMode(Activity act, boolean immersive) {
+        isImmersive = immersive;
+        try {
+            Window w = act.getWindow();
+            WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(w, w.getDecorView());
+            if (ctrl != null) {
+                ctrl.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (isImmersive) {
+                    ctrl.hide(WindowInsetsCompat.Type.systemBars());
+                } else {
+                    ctrl.show(WindowInsetsCompat.Type.systemBars());
+                }
+            }
+        } catch (Exception ignored) {}
+        JSObject ev = new JSObject();
+        ev.put("fullscreen", isImmersive);
+        notifyListeners("fullscreenChanged", ev);
+    }
+
     @PluginMethod
     public void toggleFullscreen(PluginCall call) {
         Activity act = getActivity();
@@ -1690,23 +1710,10 @@ public class WangControlNativePlugin extends Plugin {
             return;
         }
         act.runOnUiThread(() -> {
-            isImmersive = !isImmersive;
-            try {
-                Window w = act.getWindow();
-                WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(w, w.getDecorView());
-                if (ctrl != null) {
-                    ctrl.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    if (isImmersive) {
-                        ctrl.hide(WindowInsetsCompat.Type.systemBars());
-                    } else {
-                        ctrl.show(WindowInsetsCompat.Type.systemBars());
-                    }
-                }
-            } catch (Exception ignored) {}
-            JSObject ev = new JSObject();
-            ev.put("fullscreen", isImmersive);
-            notifyListeners("fullscreenChanged", ev);
-            call.resolve(ev);
+            applyImmersiveMode(act, !isImmersive);
+            JSObject ret = new JSObject();
+            ret.put("fullscreen", isImmersive);
+            call.resolve(ret);
         });
     }
 
@@ -1715,6 +1722,36 @@ public class WangControlNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("fullscreen", isImmersive);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setOrientation(PluginCall call) {
+        final String mode = call.getString("orientation", "auto").trim().toLowerCase(Locale.ROOT);
+        final Boolean immersiveOpt = call.getBoolean("immersive", null);
+        Activity act = getActivity();
+        if (act == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        act.runOnUiThread(() -> {
+            try {
+                if ("landscape".equals(mode)) {
+                    act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } else if ("portrait".equals(mode)) {
+                    act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                } else {
+                    act.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                }
+                if (immersiveOpt != null) {
+                    applyImmersiveMode(act, immersiveOpt);
+                }
+            } catch (Exception ignored) {}
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
     }
 
     // =========================================================================

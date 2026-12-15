@@ -48,7 +48,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   const [pairUri, setPairUri] = useState('');
   const [copied, setCopied] = useState(false);
 
-  const [cameraStatus, setCameraStatus] = useState<'starting' | 'active' | 'error'>('starting');
+  const [cameraStatus, setCameraStatus] = useState<'starting' | 'active' | 'importing' | 'done' | 'error'>('starting');
   const [cameraError, setCameraError] = useState('');
   const [manualText, setManualText] = useState('');
   const [importing, setImporting] = useState(false);
@@ -59,6 +59,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const autoCloseTimerRef = useRef<number | null>(null);
   const handledScanRef = useRef(false);
   const importingRef = useRef(false);
   const cameraGenRef = useRef(0);
@@ -66,6 +67,8 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   const detectBusyRef = useRef(false);
   const onImportPairingRef = useRef(onImportPairing);
   onImportPairingRef.current = onImportPairing;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const enabledRelayCount = getEnabledRelays(settings).length;
   const qrHasVaultBootstrap = includePassphrase && Boolean(vaultPass);
@@ -75,6 +78,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      if (autoCloseTimerRef.current) window.clearTimeout(autoCloseTimerRef.current);
     };
   }, []);
 
@@ -171,6 +175,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
         handledScanRef.current = false;
         return;
       }
+      setCameraStatus('importing');
       stopCamera();
       importingRef.current = true;
       setImporting(true);
@@ -178,16 +183,26 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
       try {
         const res = await importFn(parsed.payload);
         if (res.ok) {
+          setCameraStatus('done');
           setFeedback({
             kind: 'ok',
             text: res.message || `已同步 ${parsed.payload.r.length} 台中转节点`,
           });
+          if (autoCloseTimerRef.current) window.clearTimeout(autoCloseTimerRef.current);
+          autoCloseTimerRef.current = window.setTimeout(() => {
+            onCloseRef.current();
+          }, 1250);
         } else {
+          setCameraStatus('error');
+          setCameraError(res.error || '导入配对信息失败');
           setFeedback({ kind: 'err', text: res.error || '导入配对信息失败' });
           handledScanRef.current = false;
         }
       } catch (e) {
-        setFeedback({ kind: 'err', text: e instanceof Error ? e.message : '导入配对信息失败' });
+        const errMsg = e instanceof Error ? e.message : '导入配对信息失败';
+        setCameraStatus('error');
+        setCameraError(errMsg);
+        setFeedback({ kind: 'err', text: errMsg });
         handledScanRef.current = false;
       } finally {
         importingRef.current = false;
@@ -468,26 +483,41 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
               </div>
 
               <div className="qr-scanner-stage">
-                <video
-                  ref={videoRef}
-                  className="qr-scanner-video"
-                  style={{ display: cameraStatus === 'active' ? 'block' : 'none' }}
-                  playsInline
-                  muted
-                  autoPlay
-                />
                 {cameraStatus === 'active' && (
                   <>
+                    <video
+                      ref={videoRef}
+                      className="qr-scanner-video"
+                      playsInline
+                      muted
+                      autoPlay
+                    />
                     <div className="qr-scanner-reticle" />
-                    <div className="qr-scanner-status">
-                      {importing ? '已识别，正在导入并同步配置库...' : '将二维码置于框内自动识别'}
-                    </div>
+                    <div className="qr-scanner-status">将二维码置于框内自动识别</div>
                   </>
                 )}
                 {cameraStatus === 'starting' && (
                   <div className="qr-scanner-fallback">
                     <Camera size={24} color="#60a5fa" />
                     <span>正在开启后置摄像头...</span>
+                  </div>
+                )}
+                {cameraStatus === 'importing' && (
+                  <div className="qr-scanner-fallback">
+                    <ShieldCheck size={28} color="#60a5fa" />
+                    <span style={{ color: '#e2e8f0', fontWeight: 600 }}>已识别二维码，正在同步配置库...</span>
+                  </div>
+                )}
+                {cameraStatus === 'done' && (
+                  <div className="qr-scanner-success">
+                    <div className="qr-success-badge">
+                      <Check size={28} color="#34d399" />
+                    </div>
+                    <div className="qr-success-title">配对同步完成</div>
+                    <div className="qr-success-sub">
+                      {feedback?.text || '已导入中转节点并自动拉取主机列表'}
+                    </div>
+                    <div className="qr-success-hint">即将自动返回...</div>
                   </div>
                 )}
                 {cameraStatus === 'error' && (

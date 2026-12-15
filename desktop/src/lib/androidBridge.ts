@@ -55,6 +55,7 @@ interface WangControlNativePlugin {
   }): Promise<{ ok: boolean; message: string }>;
   toggleFullscreen(): Promise<{ fullscreen: boolean }>;
   isFullscreen(): Promise<{ fullscreen: boolean }>;
+  setOrientation(opts: { orientation: 'landscape' | 'portrait' | 'auto'; immersive?: boolean }): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'networkChanged',
     listenerFunc: () => void
@@ -146,9 +147,9 @@ export function initAndroidBridge(): void {
     getVersion: async () => {
       try {
         const res = await Native.getVersion();
-        return res.version || '1.6.20';
+        return res.version || '1.6.21';
       } catch {
-        return '1.6.20';
+        return '1.6.21';
       }
     },
     getHostname: async () => {
@@ -285,6 +286,13 @@ export function initAndroidBridge(): void {
         return Boolean(res.fullscreen);
       } catch {
         return false;
+      }
+    },
+    setOrientation: async (orientation, immersive) => {
+      try {
+        return await Native.setOrientation({ orientation, immersive });
+      } catch {
+        return { ok: false };
       }
     },
     onFullscreenChanged: (listener) => {

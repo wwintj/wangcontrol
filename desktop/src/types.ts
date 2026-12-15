@@ -170,6 +170,7 @@ declare global {
       onWSEvent?: (listener: (ev: MainWSEvent) => void) => () => void;
       toggleFullscreen?: () => Promise<boolean>;
       isFullscreen?: () => Promise<boolean>;
+      setOrientation?: (orientation: 'landscape' | 'portrait' | 'auto', immersive?: boolean) => Promise<{ ok: boolean }>;
       onFullscreenChanged?: (listener: (isFs: boolean) => void) => () => void;
       onNetworkChanged?: (listener: () => void) => () => void;
       tunnelListen?: (opts: {

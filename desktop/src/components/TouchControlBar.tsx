@@ -10,9 +10,12 @@ import {
   Copy,
   Hand,
   Keyboard,
-  Maximize2,
   MousePointer2,
   MousePointerClick,
+  RotateCcw,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { InputEvent } from '../lib/protocol';
 
@@ -22,7 +25,12 @@ interface TouchControlBarProps {
   touchMode: TouchControlMode;
   onToggleTouchMode: () => void;
   touchZoom: number;
+  onCycleZoom: () => void;
+  onStepZoom: (delta: number) => void;
   onResetZoom: () => void;
+  canRotate?: boolean;
+  isLandscape?: boolean;
+  onToggleLandscape?: () => void;
   isMacHost: boolean;
   onSendInput: (ev: InputEvent) => void;
   onRightClick: () => void;
@@ -33,7 +41,12 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
   touchMode,
   onToggleTouchMode,
   touchZoom,
+  onCycleZoom,
+  onStepZoom,
   onResetZoom,
+  canRotate = false,
+  isLandscape = false,
+  onToggleLandscape,
   isMacHost,
   onSendInput,
   onRightClick,
@@ -186,17 +199,26 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
 
       {!expanded ? (
         <div className="touch-dock-mini-row">
-          {touchZoom > 1.04 && (
+          {canRotate && onToggleLandscape && (
             <button
               type="button"
-              className="touch-pill-btn"
-              onClick={onResetZoom}
-              title="重置画面缩放"
+              className={`touch-pill-btn ${isLandscape ? 'primary' : ''}`}
+              onClick={onToggleLandscape}
+              title={isLandscape ? '切换回竖屏模式' : '一键横屏全屏观看'}
             >
-              <Maximize2 size={13} />
-              <span>{Math.round(touchZoom * 100)}%</span>
+              {isLandscape ? <RotateCcw size={13} /> : <RotateCw size={13} />}
+              <span>{isLandscape ? '竖屏' : '横屏'}</span>
             </button>
           )}
+          <button
+            type="button"
+            className={`touch-pill-btn ${touchZoom > 1.04 ? 'primary' : ''}`}
+            onClick={onCycleZoom}
+            title="点击切换画面缩放（100% / 150% / 220%），也支持双指捏合自由缩放"
+          >
+            <ZoomIn size={13} />
+            <span>{Math.round(touchZoom * 100)}%</span>
+          </button>
           <button
             type="button"
             className="touch-pill-btn"
@@ -227,6 +249,42 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
       ) : (
         <div className="touch-dock-panel">
           <div className="touch-dock-row">
+            {canRotate && onToggleLandscape && (
+              <button
+                type="button"
+                className={`touch-key-btn ${isLandscape ? 'active' : ''}`}
+                onClick={onToggleLandscape}
+              >
+                {isLandscape ? <RotateCcw size={13} /> : <RotateCw size={13} />}
+                <span>{isLandscape ? '竖屏' : '横屏'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="touch-key-btn icon-only"
+              onClick={() => onStepZoom(-0.35)}
+              disabled={touchZoom <= 1.01}
+              title="缩小画面"
+            >
+              <ZoomOut size={13} />
+            </button>
+            <button
+              type="button"
+              className={`touch-key-btn mono ${touchZoom > 1.04 ? 'active' : ''}`}
+              onClick={touchZoom > 1.04 ? onResetZoom : onCycleZoom}
+              title="点击重置或切换缩放"
+            >
+              {Math.round(touchZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              className="touch-key-btn icon-only"
+              onClick={() => onStepZoom(0.45)}
+              disabled={touchZoom >= 3.95}
+              title="放大画面"
+            >
+              <ZoomIn size={13} />
+            </button>
             <button
               type="button"
               className={`touch-key-btn ${keyboardOpen ? 'active' : ''}`}
@@ -251,16 +309,6 @@ export const TouchControlBar: React.FC<TouchControlBarProps> = ({
               <MousePointerClick size={13} />
               <span>右键</span>
             </button>
-            {touchZoom > 1.04 && (
-              <button
-                type="button"
-                className="touch-key-btn active"
-                onClick={onResetZoom}
-              >
-                <Maximize2 size={12} />
-                <span>{Math.round(touchZoom * 100)}%</span>
-              </button>
-            )}
             <button
               type="button"
               className="touch-key-btn"

@@ -354,6 +354,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   touchModeRef.current = touchMode;
   const [touchZoom, setTouchZoom] = useState(1);
   const [touchPan, setTouchPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [landscapeLocked, setLandscapeLocked] = useState(false);
   const touchZoomRef = useRef(1);
   touchZoomRef.current = touchZoom;
   const touchPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -2215,10 +2216,13 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const clampTouchPan = (panX: number, panY: number, zoom: number) => {
     if (zoom <= 1.01) return { x: 0, y: 0 };
     const vp = viewportRef.current;
-    const w = vp ? vp.clientWidth : window.innerWidth;
-    const h = vp ? vp.clientHeight : window.innerHeight;
-    const maxX = Math.max(0, (w * (zoom - 1)) / 2);
-    const maxY = Math.max(0, (h * (zoom - 1)) / 2);
+    const canvas = canvasRef.current;
+    const vpW = vp ? vp.clientWidth : window.innerWidth;
+    const vpH = vp ? vp.clientHeight : window.innerHeight;
+    const baseW = canvas && canvas.offsetWidth > 0 ? canvas.offsetWidth : vpW;
+    const baseH = canvas && canvas.offsetHeight > 0 ? canvas.offsetHeight : vpH;
+    const maxX = Math.max(0, (baseW * zoom - vpW) / 2);
+    const maxY = Math.max(0, (baseH * zoom - vpH) / 2);
     return {
       x: Math.max(-maxX, Math.min(maxX, panX)),
       y: Math.max(-maxY, Math.min(maxY, panY)),
@@ -2243,6 +2247,52 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     setTouchPan({ x: 0, y: 0 });
   };
 
+  const applyTouchZoomLevel = (rawZoom: number) => {
+    const clampedZoom = rawZoom < 1.04 ? 1 : Math.min(4, Math.round(rawZoom * 100) / 100);
+    const nextPan = clampTouchPan(touchPanRef.current.x, touchPanRef.current.y, clampedZoom);
+    touchZoomRef.current = clampedZoom;
+    touchPanRef.current = nextPan;
+    setTouchZoom(clampedZoom);
+    setTouchPan(nextPan);
+  };
+
+  const handleCycleTouchZoom = () => {
+    const cur = touchZoomRef.current;
+    if (cur < 1.25) applyTouchZoomLevel(1.5);
+    else if (cur < 1.95) applyTouchZoomLevel(2.2);
+    else handleResetTouchZoom();
+  };
+
+  const handleStepTouchZoom = (delta: number) => {
+    applyTouchZoomLevel(touchZoomRef.current + delta);
+  };
+
+  const canRotateNative = Boolean(window.wangcontrol?.setOrientation);
+
+  const handleToggleLandscape = () => {
+    const next = !landscapeLocked;
+    setLandscapeLocked(next);
+    handleResetTouchZoom();
+    void window.wangcontrol?.setOrientation?.(next ? 'landscape' : 'auto', next);
+  };
+
+  // Automatically restore portrait/auto orientation when leaving Desktop view or closing tab
+  useEffect(() => {
+    if (!landscapeLocked) return;
+    if (!visible || tab.activeView !== 'desktop') {
+      setLandscapeLocked(false);
+      void window.wangcontrol?.setOrientation?.('auto', false);
+    }
+  }, [landscapeLocked, visible, tab.activeView]);
+
+  useEffect(() => {
+    return () => {
+      if (window.wangcontrol?.setOrientation) {
+        void window.wangcontrol.setOrientation('auto', false);
+      }
+    };
+  }, []);
+
   const clearTouchLongPress = () => {
     const g = touchGestureRef.current;
     if (g.longPressTimer !== null) {
@@ -2251,7 +2301,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
-  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (status !== 'connected' || !sessionRef.current) return;
     const g = touchGestureRef.current;
     clearTouchLongPress();
@@ -2321,7 +2371,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
-  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLElement>) => {
     if (status !== 'connected' || !sessionRef.current) return;
     const g = touchGestureRef.current;
 
@@ -2403,7 +2453,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     }
   };
 
-  const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLCanvasElement>) => {
+  const handleCanvasTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
     lastTouchEndTsRef.current = performance.now();
     clearTouchLongPress();
     const g = touchGestureRef.current;
@@ -4535,6 +4585,10 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onBlur={() => sessionRef.current?.sendInput({ kind: 'action', action: 'release_all' })}
+          onTouchStart={handleCanvasTouchStart}
+          onTouchMove={handleCanvasTouchMove}
+          onTouchEnd={handleCanvasTouchEnd}
+          onTouchCancel={handleCanvasTouchEnd}
           onDragEnter={handleDesktopDragEnter}
           onDragOver={handleDesktopDragOver}
           onDragLeave={handleDesktopDragLeave}
@@ -4627,10 +4681,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               onMouseDown={handleMouseDown}
               onMouseUp={handleMouseUp}
               onWheel={handleWheel}
-              onTouchStart={handleCanvasTouchStart}
-              onTouchMove={handleCanvasTouchMove}
-              onTouchEnd={handleCanvasTouchEnd}
-              onTouchCancel={handleCanvasTouchEnd}
               onContextMenu={(e) => e.preventDefault()}
             />
             {isTouchEnv && touchMode === 'trackpad' && status === 'connected' && (
@@ -4656,7 +4706,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               touchMode={touchMode}
               onToggleTouchMode={handleToggleTouchMode}
               touchZoom={touchZoom}
+              onCycleZoom={handleCycleTouchZoom}
+              onStepZoom={handleStepTouchZoom}
               onResetZoom={handleResetTouchZoom}
+              canRotate={canRotateNative}
+              isLandscape={landscapeLocked}
+              onToggleLandscape={handleToggleLandscape}
               isMacHost={isMacHost}
               onSendInput={(ev) => sessionRef.current?.sendInput(ev)}
               onRightClick={handleTouchRightClick}
