@@ -10412,17 +10412,18 @@ body.fleet-reordering * {
 }
 
 .qr-code-img {
-  width: 236px;
-  height: 236px;
+  width: 256px;
+  height: 256px;
   border-radius: 10px;
   background: #ffffff;
-  padding: 6px;
+  padding: 8px;
   display: block;
+  image-rendering: pixelated;
 }
 
 .qr-code-placeholder {
-  width: 236px;
-  height: 236px;
+  width: 256px;
+  height: 256px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -10471,7 +10472,7 @@ body.fleet-reordering * {
 .qr-scanner-stage {
   position: relative;
   width: 100%;
-  height: 248px;
+  height: 268px;
   border-radius: 12px;
   overflow: hidden;
   background: #070b14;
@@ -10490,11 +10491,26 @@ body.fleet-reordering * {
 
 .qr-scanner-reticle {
   position: absolute;
-  width: 168px;
-  height: 168px;
+  width: 184px;
+  height: 184px;
   border-radius: 14px;
-  border: 2px solid rgba(96, 165, 250, 0.85);
+  border: 2px solid rgba(96, 165, 250, 0.9);
   box-shadow: 0 0 0 9999px rgba(7, 11, 20, 0.42);
+  pointer-events: none;
+}
+
+.qr-scanner-status {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(7, 11, 20, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #e2e8f0;
+  font-size: 11px;
+  white-space: nowrap;
   pointer-events: none;
 }
 
@@ -10686,6 +10702,92 @@ body.fleet-reordering * {
     padding: 12px 10px 18px;
   }
 
+  /* Fleet Dashboard mobile layout — zero topbar overlap & smooth horizontal strips */
+  .fleet-topbar {
+    padding: 0 10px !important;
+    gap: 8px !important;
+    overflow: hidden;
+  }
+
+  .fleet-topbar-left {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+
+  .fleet-brand-mark,
+  .fleet-topbar-title,
+  .fleet-live-pill {
+    display: none !important;
+  }
+
+  .fleet-topbar-actions {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    justify-content: flex-start;
+    gap: 6px;
+    padding-right: 2px;
+  }
+
+  .fleet-topbar-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .fleet-scroll {
+    padding: 12px 12px 24px !important;
+  }
+
+  .fleet-toolbar-left {
+    width: 100%;
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .fleet-group-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .fleet-group-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .fleet-toolbar-right {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .fleet-search-box {
+    flex: 1;
+    min-width: 0;
+    width: auto !important;
+  }
+
+  .fleet-list-table {
+    min-width: 720px;
+  }
+
+  .tab-bar {
+    scrollbar-width: none;
+    padding: 0 8px;
+  }
+
+  .tab-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-item {
+    max-width: 160px;
+    padding: 5px 9px;
+  }
+
+  .session-toolbar {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
   .srv-table-wrap {
     overflow-x: auto;
   }
@@ -10700,6 +10802,10 @@ body.fleet-reordering * {
     gap: 8px;
   }
 
+  .file-path-input {
+    min-width: 120px;
+  }
+
   .file-table th:nth-child(3),
   .file-table td:nth-child(3) {
     display: none;
@@ -10711,9 +10817,37 @@ body.fleet-reordering * {
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 560px) {
+  .fleet-hero-summary {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px !important;
+  }
+
+  .fleet-summary-main {
+    flex-wrap: wrap;
+    white-space: normal;
+    font-size: 13.5px;
+    gap: 8px;
+  }
+
+  .fleet-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
   .srv-cpu-breakdown,
-  .srv-tcp-strip {
+  .srv-tcp-strip,
+  .srv-billing-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .trf-header-actions,
+  .srv-traffic-annual,
+  .batch-upgrade-head {
+    flex-wrap: wrap;
+  }
+
+  .batch-host-row {
+    grid-template-columns: minmax(0, 1fr) 82px 76px !important;
+    gap: 6px !important;
   }
 }

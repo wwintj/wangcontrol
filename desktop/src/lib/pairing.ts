@@ -37,13 +37,21 @@ export function buildMobilePairingUri(opts: {
   vaultPassphrase?: string;
   includePassphrase?: boolean;
   includeDefaultSecret?: boolean;
+  /** When true and vaultPassphrase is included, pack at most 2 bootstrap relays so QR stays sparse and scans instantly (E2EE Vault pulls the rest automatically). */
+  compactForQr?: boolean;
 }): string {
   const enabled = getEnabledRelays(opts.settings);
-  const r: Array<[string, string, string?]> = enabled.map((ep) =>
-    ep.name && ep.name.trim() ? [ep.url.trim(), ep.secret.trim(), ep.name.trim()] : [ep.url.trim(), ep.secret.trim()]
+  const hasVaultPass = Boolean(
+    opts.includePassphrase && opts.vaultPassphrase && opts.vaultPassphrase.trim().length >= 4
+  );
+  const selected = opts.compactForQr && hasVaultPass && enabled.length > 2 ? enabled.slice(0, 2) : enabled;
+  const r: Array<[string, string, string?]> = selected.map((ep) =>
+    !opts.compactForQr && ep.name && ep.name.trim()
+      ? [ep.url.trim(), ep.secret.trim(), ep.name.trim()]
+      : [ep.url.trim(), ep.secret.trim()]
   );
   const payload: MobilePairingPayload = { v: 1, r };
-  if (opts.includePassphrase && opts.vaultPassphrase && opts.vaultPassphrase.trim().length >= 4) {
+  if (hasVaultPass && opts.vaultPassphrase) {
     payload.p = opts.vaultPassphrase.trim();
   }
   if (opts.includeDefaultSecret && opts.settings.defaultAccessSecret.trim()) {

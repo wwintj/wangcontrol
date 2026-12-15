@@ -4,6 +4,7 @@ import jsQR from 'jsqr';
 import {
   Camera,
   Check,
+  ClipboardPaste,
   Copy,
   KeyRound,
   QrCode,
@@ -27,6 +28,12 @@ interface QrPairingModalProps {
   onImportPairing?: (payload: MobilePairingPayload) => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
+interface NativeBarcodeDetector {
+  detect(source: ImageBitmapSource): Promise<Array<{ rawValue?: string }>>;
+}
+
+type NativeBarcodeDetectorCtor = new (opts?: { formats?: string[] }) => NativeBarcodeDetector;
+
 export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   mode,
   settings,
@@ -41,7 +48,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   const [pairUri, setPairUri] = useState('');
   const [copied, setCopied] = useState(false);
 
-  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState<'starting' | 'active' | 'error'>('starting');
   const [cameraError, setCameraError] = useState('');
   const [manualText, setManualText] = useState('');
   const [importing, setImporting] = useState(false);
@@ -53,8 +60,17 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   const scanTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const handledScanRef = useRef(false);
+  const importingRef = useRef(false);
+  const cameraGenRef = useRef(0);
+  const scanTickRef = useRef(0);
+  const detectBusyRef = useRef(false);
+  const onImportPairingRef = useRef(onImportPairing);
+  onImportPairingRef.current = onImportPairing;
 
   const enabledRelayCount = getEnabledRelays(settings).length;
+  const qrHasVaultBootstrap = includePassphrase && Boolean(vaultPass);
+  const qrPackedRelayCount =
+    qrHasVaultBootstrap && enabledRelayCount > 2 ? 2 : enabledRelayCount;
 
   useEffect(() => {
     return () => {
@@ -79,21 +95,34 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
     };
   }, [mode, vaultUnlocked]);
 
-  // Render QR code whenever options change
+  // Render sparse, fast-scanning QR code whenever options change
   useEffect(() => {
     if (mode !== 'show') return;
     let alive = true;
-    const uri = buildMobilePairingUri({
+    const includePass = includePassphrase && Boolean(vaultPass);
+    const includeDef = includeDefaultSecret && Boolean(settings.defaultAccessSecret.trim());
+    // Full text URI carries all enabled relays for clipboard copy/paste
+    const fullUri = buildMobilePairingUri({
       settings,
       vaultPassphrase: vaultPass,
-      includePassphrase: includePassphrase && Boolean(vaultPass),
-      includeDefaultSecret: includeDefaultSecret && Boolean(settings.defaultAccessSecret.trim()),
+      includePassphrase: includePass,
+      includeDefaultSecret: includeDef,
+      compactForQr: false,
     });
-    setPairUri(uri);
-    void QRCode.toDataURL(uri, {
-      width: 248,
+    // QR image uses compact bootstrap form (max 2 relays when Vault Sync is included)
+    // so modules stay large, crisp, and scan instantaneously off any desktop screen!
+    const qrUri = buildMobilePairingUri({
+      settings,
+      vaultPassphrase: vaultPass,
+      includePassphrase: includePass,
+      includeDefaultSecret: includeDef,
+      compactForQr: true,
+    });
+    setPairUri(fullUri);
+    void QRCode.toDataURL(qrUri, {
+      width: 280,
       margin: 2,
-      errorCorrectionLevel: 'M',
+      errorCorrectionLevel: 'L',
       color: {
         dark: '#0f172a',
         light: '#ffffff',
@@ -111,23 +140,31 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
   }, [mode, settings, vaultPass, includePassphrase, includeDefaultSecret]);
 
   const stopCamera = useCallback(() => {
+    cameraGenRef.current += 1;
     if (scanTimerRef.current !== null) {
       window.clearInterval(scanTimerRef.current);
       scanTimerRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
       streamRef.current = null;
     }
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    setCameraActive(false);
+    detectBusyRef.current = false;
   }, []);
 
   const applyPairingText = useCallback(
     async (raw: string) => {
-      if (!onImportPairing || importing) return;
+      const importFn = onImportPairingRef.current;
+      if (!importFn || importingRef.current) return;
       const parsed = parseMobilePairingUri(raw);
       if (!parsed.ok || !parsed.payload) {
         setFeedback({ kind: 'err', text: parsed.error || '配对码无效' });
@@ -135,10 +172,11 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
         return;
       }
       stopCamera();
+      importingRef.current = true;
       setImporting(true);
       setFeedback(null);
       try {
-        const res = await onImportPairing(parsed.payload);
+        const res = await importFn(parsed.payload);
         if (res.ok) {
           setFeedback({
             kind: 'ok',
@@ -148,19 +186,26 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
           setFeedback({ kind: 'err', text: res.error || '导入配对信息失败' });
           handledScanRef.current = false;
         }
+      } catch (e) {
+        setFeedback({ kind: 'err', text: e instanceof Error ? e.message : '导入配对信息失败' });
+        handledScanRef.current = false;
       } finally {
+        importingRef.current = false;
         setImporting(false);
       }
     },
-    [onImportPairing, importing, stopCamera]
+    [stopCamera]
   );
 
   const startCamera = useCallback(async () => {
     stopCamera();
+    const gen = cameraGenRef.current;
     handledScanRef.current = false;
+    scanTickRef.current = 0;
     setCameraError('');
-    setFeedback(null);
+    setCameraStatus('starting');
     if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraStatus('error');
       setCameraError('当前设备不支持调用摄像头，可直接在下方粘贴配对码导入。');
       return;
     }
@@ -168,45 +213,130 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 960 },
-          height: { ideal: 960 },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
         },
         audio: false,
       });
+      if (gen !== cameraGenRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      // Best-effort continuous autofocus for crisp close-up monitor QR scanning on Android
+      try {
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack && typeof vTrack.applyConstraints === 'function') {
+          await vTrack.applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+          });
+        }
+      } catch {
+        // ignore unsupported constraint
+      }
       streamRef.current = stream;
-      setCameraActive(true);
-      window.setTimeout(() => {
+      setCameraStatus('active');
+
+      // Attach video stream reliably once <video> is mounted
+      const attachVideo = () => {
+        if (gen !== cameraGenRef.current) return;
         const video = videoRef.current;
         if (!video || !streamRef.current) return;
-        video.srcObject = streamRef.current;
+        if (video.srcObject !== streamRef.current) {
+          video.srcObject = streamRef.current;
+        }
         void video.play().catch(() => {});
-      }, 40);
+      };
+      attachVideo();
+      window.setTimeout(attachVideo, 60);
+
+      // Prefer Chromium native hardware BarcodeDetector when available, with high-res ROI jsQR fallback
+      let nativeDetector: NativeBarcodeDetector | null = null;
+      try {
+        const Ctor = (window as unknown as { BarcodeDetector?: NativeBarcodeDetectorCtor }).BarcodeDetector;
+        if (typeof Ctor === 'function') {
+          nativeDetector = new Ctor({ formats: ['qr_code'] });
+        }
+      } catch {
+        nativeDetector = null;
+      }
 
       scanTimerRef.current = window.setInterval(() => {
-        if (handledScanRef.current) return;
+        if (gen !== cameraGenRef.current || handledScanRef.current || detectBusyRef.current) return;
         const video = videoRef.current;
         const canvas = canvasRef.current;
         if (!video || !canvas || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
           return;
         }
-        const w = Math.min(640, video.videoWidth);
-        const h = Math.round((video.videoHeight * w) / video.videoWidth);
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return;
-        ctx.drawImage(video, 0, 0, w, h);
-        const img = ctx.getImageData(0, 0, w, h);
-        const code = jsQR(img.data, w, h, { inversionAttempts: 'dontInvert' });
-        if (code && code.data) {
-          handledScanRef.current = true;
-          void applyPairingText(code.data);
-        }
-      }, 140);
+
+        detectBusyRef.current = true;
+        void (async () => {
+          try {
+            // 1) Native hardware BarcodeDetector (instant even on dense monitor QR codes with moiré)
+            if (nativeDetector) {
+              try {
+                const hits = await nativeDetector.detect(video);
+                if (hits && hits.length > 0 && hits[0].rawValue) {
+                  const rawVal = hits[0].rawValue.trim();
+                  if (rawVal && !handledScanRef.current) {
+                    handledScanRef.current = true;
+                    void applyPairingText(rawVal);
+                    return;
+                  }
+                }
+              } catch {
+                // fall through to jsQR
+              }
+            }
+
+            // 2) High-res jsQR fallback: alternate between center reticle crop (3x sharper per dot!)
+            //    and full-frame scan so both close-up and slightly off-center QR codes decode reliably.
+            const vw = video.videoWidth;
+            const vh = video.videoHeight;
+            const tick = scanTickRef.current++;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (!ctx) return;
+
+            let dw: number;
+            let dh: number;
+            if (tick % 2 === 0) {
+              // Center reticle square crop at native resolution (capped at 960x960)
+              const cropSide = Math.round(Math.min(vw, vh) * 0.72);
+              const sx = Math.round((vw - cropSide) / 2);
+              const sy = Math.round((vh - cropSide) / 2);
+              const outSide = Math.min(960, cropSide);
+              dw = outSide;
+              dh = outSide;
+              if (canvas.width !== dw || canvas.height !== dh) {
+                canvas.width = dw;
+                canvas.height = dh;
+              }
+              ctx.drawImage(video, sx, sy, cropSide, cropSide, 0, 0, dw, dh);
+            } else {
+              // Full frame up to 1024px wide
+              dw = Math.min(1024, vw);
+              dh = Math.round((vh * dw) / vw);
+              if (canvas.width !== dw || canvas.height !== dh) {
+                canvas.width = dw;
+                canvas.height = dh;
+              }
+              ctx.drawImage(video, 0, 0, dw, dh);
+            }
+
+            const img = ctx.getImageData(0, 0, dw, dh);
+            const code = jsQR(img.data, dw, dh, { inversionAttempts: 'attemptBoth' });
+            if (code && code.data && !handledScanRef.current) {
+              handledScanRef.current = true;
+              void applyPairingText(code.data);
+            }
+          } finally {
+            detectBusyRef.current = false;
+          }
+        })();
+      }, 180);
     } catch (err) {
+      if (gen !== cameraGenRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
+      setCameraStatus('error');
       setCameraError(
         /denied|permission|NotAllowed/i.test(msg)
           ? '未授予相机权限：请在系统设置允许相机权限后重试，或直接粘贴桌面端复制的配对码。'
@@ -215,6 +345,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
     }
   }, [stopCamera, applyPairingText]);
 
+  // Open camera ONCE when entering scan mode — NEVER restart on background telemetry re-renders!
   useEffect(() => {
     if (mode === 'scan') {
       void startCamera();
@@ -240,6 +371,25 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
     }
   };
 
+  const handlePasteFromClipboard = async () => {
+    try {
+      let text = '';
+      if (window.wangcontrol?.readClipboard) {
+        text = (await window.wangcontrol.readClipboard()) || '';
+      } else if (navigator.clipboard?.readText) {
+        text = (await navigator.clipboard.readText()) || '';
+      }
+      if (!text.trim()) {
+        setFeedback({ kind: 'err', text: '剪贴板为空，请先在电脑端点击「复制配对码文本」' });
+        return;
+      }
+      setManualText(text.trim());
+      void applyPairingText(text.trim());
+    } catch {
+      setFeedback({ kind: 'err', text: '无法读取剪贴板，请长按输入框手动粘贴' });
+    }
+  };
+
   return (
     <div className="modal-backdrop qr-backdrop">
       <div className="modal-card qr-pairing-modal">
@@ -257,7 +407,7 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
           {mode === 'show' ? (
             <>
               <div className="qr-pair-desc">
-                在安卓手机或平板打开 <strong>WANG Control</strong>，点击「扫码快速同步」对准下方二维码，即可自动导入全部中转节点并拉取端到端加密配置库，无需手动输入密钥。
+                在安卓手机或平板打开 <strong>WANG Control</strong>，点击「扫码快速同步」对准下方二维码，即可自动导入中转节点并拉取端到端加密配置库，无需手动输入密钥。
               </div>
 
               {enabledRelayCount === 0 && !vaultPass ? (
@@ -303,8 +453,9 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                   <div className="qr-pair-meta">
                     <ShieldCheck size={13} color="#34d399" style={{ flexShrink: 0 }} />
                     <span>
-                      已打包 {enabledRelayCount} 个已启用中转节点
-                      {includePassphrase && vaultPass ? ' + 同步主密码' : ''}。仅在私密屏幕展示，配对后请关闭此窗口。
+                      {qrHasVaultBootstrap && enabledRelayCount > qrPackedRelayCount
+                        ? `二维码已精简打包 ${qrPackedRelayCount} 个引导中转 + 同步主密码（其余 ${enabledRelayCount - qrPackedRelayCount} 个中转与全部主机将由加密同步库自动拉取），码图更稀疏、手机一扫即中。`
+                        : `已打包 ${qrPackedRelayCount} 个已启用中转节点${qrHasVaultBootstrap ? ' + 同步主密码' : ''}。仅在私密屏幕展示，配对后请关闭此窗口。`}
                     </span>
                   </div>
                 </>
@@ -313,16 +464,33 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
           ) : (
             <>
               <div className="qr-pair-desc">
-                对准电脑端 <strong>「偏好设置 → 同步与备份 → 生成手机配对二维码」</strong> 即可秒级同步全部中转节点与加密主机列表。
+                对准电脑端 <strong>「偏好设置 → 同步与备份 → 生成配对二维码」</strong> 即可秒级同步全部中转节点与加密主机列表。
               </div>
 
               <div className="qr-scanner-stage">
-                {cameraActive ? (
+                <video
+                  ref={videoRef}
+                  className="qr-scanner-video"
+                  style={{ display: cameraStatus === 'active' ? 'block' : 'none' }}
+                  playsInline
+                  muted
+                  autoPlay
+                />
+                {cameraStatus === 'active' && (
                   <>
-                    <video ref={videoRef} className="qr-scanner-video" playsInline muted autoPlay />
                     <div className="qr-scanner-reticle" />
+                    <div className="qr-scanner-status">
+                      {importing ? '已识别，正在导入并同步配置库...' : '将二维码置于框内自动识别'}
+                    </div>
                   </>
-                ) : (
+                )}
+                {cameraStatus === 'starting' && (
+                  <div className="qr-scanner-fallback">
+                    <Camera size={24} color="#60a5fa" />
+                    <span>正在开启后置摄像头...</span>
+                  </div>
+                )}
+                {cameraStatus === 'error' && (
                   <div className="qr-scanner-fallback">
                     <Camera size={24} color="#64748b" />
                     <span>{cameraError || '摄像头未开启'}</span>
@@ -338,13 +506,25 @@ export const QrPairingModal: React.FC<QrPairingModalProps> = ({
                 <label style={{ marginBottom: 4 }}>
                   或直接粘贴电脑端复制的配对码：
                 </label>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     className="glass-input"
+                    style={{ flex: 1, minWidth: 0 }}
                     placeholder="wangcontrol-pair://v1#..."
                     value={manualText}
                     onChange={(e) => setManualText(e.target.value)}
                   />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
+                    disabled={importing}
+                    onClick={() => void handlePasteFromClipboard()}
+                    title="从剪贴板粘贴并立即导入"
+                  >
+                    <ClipboardPaste size={13} />
+                    粘贴
+                  </button>
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
