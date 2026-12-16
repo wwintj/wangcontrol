@@ -5172,6 +5172,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       {/* Embedded Isolated LAN WebUI View (Unraid WebUI / Friend's Router / Docker WebUI) */}
       <EmbeddedWebView
         active={tab.activeView === 'web'}
+        workspaceVisible={visible && status === 'connected'}
         connected={status === 'connected'}
         device={tab.device}
         isUnraid={isUnraidHost}

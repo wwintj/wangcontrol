@@ -123,6 +123,14 @@ export interface MainWebuiAuthRequest {
   savedUsername?: string;
 }
 
+export interface MainEmbeddedWebState {
+  key: string;
+  loading?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  title?: string;
+}
+
 declare global {
   interface Window {
     wangcontrol?: {
@@ -206,6 +214,23 @@ declare global {
         remember?: boolean;
       }) => Promise<{ ok: boolean }>;
       clearWebuiAuth?: (opts: { deviceId?: string; ruleId?: string; target?: string }) => Promise<{ ok: boolean }>;
+      embeddedWebSync?: (opts: {
+        key: string;
+        url: string;
+        visible: boolean;
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+        viewportWidth: number;
+        viewportHeight: number;
+      }) => Promise<{ ok: boolean; error?: string }>;
+      embeddedWebAction?: (opts: {
+        key: string;
+        action: 'back' | 'forward' | 'reload' | 'home' | 'hide' | 'destroy';
+        url?: string;
+      }) => Promise<{ ok: boolean }>;
+      onEmbeddedWebState?: (listener: (ev: MainEmbeddedWebState) => void) => () => void;
       openLocalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       getHostname?: () => Promise<string>;

@@ -30,6 +30,7 @@ export interface QuickWebTargetItem {
 
 interface EmbeddedWebViewProps {
   active: boolean;
+  workspaceVisible?: boolean;
   connected: boolean;
   device: DeviceInfo;
   isUnraid: boolean;
@@ -45,6 +46,7 @@ interface EmbeddedWebViewProps {
 
 export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
   active,
+  workspaceVisible = true,
   connected,
   device,
   isUnraid,
@@ -59,13 +61,18 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
 }) => {
   const wvRef = useRef<ElectronWebviewElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const useElectronWebview = isElectronApp();
+  const useAndroidNativeWebview = !useElectronWebview && Boolean(window.wangcontrol?.embeddedWebSync);
   const [loading, setLoading] = useState(false);
   const [pageTitle, setPageTitle] = useState('');
   const [canBack, setCanBack] = useState(false);
   const [canForward, setCanForward] = useState(false);
+  const [hasBlockingOverlay, setHasBlockingOverlay] = useState(false);
 
+  // Electron <webview> event listeners
   useEffect(() => {
+    if (!useElectronWebview) return;
     const wv = wvRef.current;
     if (!wv) return;
     const onStart = () => setLoading(true);
@@ -92,7 +99,103 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
       wv.removeEventListener('did-fail-load', onStop);
       wv.removeEventListener('page-title-updated', onTitle);
     };
-  }, [webSession?.localUrl]);
+  }, [useElectronWebview, webSession?.localUrl]);
+
+  // Android native top-level WebView state events (loading / back / forward / title)
+  useEffect(() => {
+    if (!useAndroidNativeWebview || !window.wangcontrol?.onEmbeddedWebState) return;
+    return window.wangcontrol.onEmbeddedWebState((ev) => {
+      if (ev.key !== device.id) return;
+      if (typeof ev.loading === 'boolean') setLoading(ev.loading);
+      if (typeof ev.canGoBack === 'boolean') setCanBack(ev.canGoBack);
+      if (typeof ev.canGoForward === 'boolean') setCanForward(ev.canGoForward);
+      if (ev.title) setPageTitle(ev.title);
+    });
+  }, [useAndroidNativeWebview, device.id]);
+
+  // Android native WebView sits above Capacitor's WebView in Z-order: detect any mounted modal /
+  // context menu / popover so React dialogs (like WebuiAuthModal or Settings) ALWAYS paint on top.
+  useEffect(() => {
+    if (!useAndroidNativeWebview) return;
+    const checkOverlay = () => {
+      const blocked = Boolean(document.querySelector('.modal-backdrop, .ctx-menu, .zoom-popover'));
+      setHasBlockingOverlay((prev) => (prev === blocked ? prev : blocked));
+    };
+    checkOverlay();
+    const mo = new MutationObserver(checkOverlay);
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [useAndroidNativeWebview]);
+
+  // Synchronize Android native top-level WebView URL, visibility, and pixel-accurate bounds.
+  useEffect(() => {
+    if (!useAndroidNativeWebview || !window.wangcontrol?.embeddedWebSync) return;
+    const syncNow = () => {
+      const el = stageRef.current;
+      const rect = el ? el.getBoundingClientRect() : null;
+      const shouldShow = Boolean(
+        active &&
+          workspaceVisible &&
+          webSession &&
+          !hasBlockingOverlay &&
+          rect &&
+          rect.width > 10 &&
+          rect.height > 10
+      );
+      void window.wangcontrol?.embeddedWebSync?.({
+        key: device.id,
+        url: webSession?.localUrl || '',
+        visible: shouldShow,
+        left: rect ? rect.left : 0,
+        top: rect ? rect.top : 0,
+        width: rect ? rect.width : 0,
+        height: rect ? rect.height : 0,
+        viewportWidth: window.innerWidth || document.documentElement.clientWidth || 1,
+        viewportHeight: window.innerHeight || document.documentElement.clientHeight || 1,
+      });
+    };
+
+    syncNow();
+    const raf1 = window.requestAnimationFrame(syncNow);
+    const timer = window.setTimeout(syncNow, 140);
+
+    let ro: ResizeObserver | null = null;
+    if (stageRef.current && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncNow);
+      ro.observe(stageRef.current);
+    }
+    window.addEventListener('resize', syncNow);
+    window.addEventListener('orientationchange', syncNow);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncNow);
+    vv?.addEventListener('scroll', syncNow);
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      window.clearTimeout(timer);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncNow);
+      window.removeEventListener('orientationchange', syncNow);
+      vv?.removeEventListener('resize', syncNow);
+      vv?.removeEventListener('scroll', syncNow);
+    };
+  }, [
+    useAndroidNativeWebview,
+    device.id,
+    active,
+    workspaceVisible,
+    hasBlockingOverlay,
+    webSession?.localUrl,
+    quickTargets.length,
+  ]);
+
+  // Destroy Android native WebView when host tab closes / unmounts.
+  useEffect(() => {
+    if (!useAndroidNativeWebview) return;
+    return () => {
+      void window.wangcontrol?.embeddedWebAction?.({ key: device.id, action: 'destroy' });
+    };
+  }, [useAndroidNativeWebview, device.id]);
 
   useEffect(() => {
     if (!webSession) {
@@ -100,8 +203,13 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
       setLoading(false);
       setCanBack(false);
       setCanForward(false);
+      if (useAndroidNativeWebview) {
+        void window.wangcontrol?.embeddedWebAction?.({ key: device.id, action: 'hide' });
+      }
+    } else {
+      setPageTitle('');
     }
-  }, [webSession]);
+  }, [webSession, useAndroidNativeWebview, device.id]);
 
   return (
     <div className="embedded-web-shell" style={{ display: active ? 'flex' : 'none' }}>
@@ -111,7 +219,13 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             type="button"
             className="btn btn-sm btn-icon"
             disabled={!webSession || !canBack}
-            onClick={() => wvRef.current?.goBack?.()}
+            onClick={() => {
+              if (useElectronWebview) {
+                wvRef.current?.goBack?.();
+              } else if (useAndroidNativeWebview) {
+                void window.wangcontrol?.embeddedWebAction?.({ key: device.id, action: 'back' });
+              }
+            }}
             title="后退"
           >
             <ArrowLeft size={13} />
@@ -120,7 +234,13 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             type="button"
             className="btn btn-sm btn-icon"
             disabled={!webSession || !canForward}
-            onClick={() => wvRef.current?.goForward?.()}
+            onClick={() => {
+              if (useElectronWebview) {
+                wvRef.current?.goForward?.();
+              } else if (useAndroidNativeWebview) {
+                void window.wangcontrol?.embeddedWebAction?.({ key: device.id, action: 'forward' });
+              }
+            }}
             title="前进"
           >
             <ArrowRight size={13} />
@@ -132,6 +252,8 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             onClick={() => {
               if (useElectronWebview) {
                 wvRef.current?.reload?.();
+              } else if (useAndroidNativeWebview) {
+                void window.wangcontrol?.embeddedWebAction?.({ key: device.id, action: 'reload' });
               } else if (iframeRef.current && webSession) {
                 iframeRef.current.src = webSession.localUrl;
               }
@@ -147,6 +269,12 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
             onClick={() => {
               if (useElectronWebview && wvRef.current && webSession) {
                 wvRef.current.src = webSession.localUrl;
+              } else if (useAndroidNativeWebview && webSession) {
+                void window.wangcontrol?.embeddedWebAction?.({
+                  key: device.id,
+                  action: 'home',
+                  url: webSession.localUrl,
+                });
               } else if (iframeRef.current && webSession) {
                 iframeRef.current.src = webSession.localUrl;
               }
@@ -172,7 +300,7 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
 
         {quickTargets.length > 0 && (
           <div className="embedded-web-quick">
-            {quickTargets.slice(0, 3).map((qt) => {
+            {quickTargets.slice(0, 6).map((qt) => {
               const isCur = webSession?.ruleId === qt.id;
               return (
                 <button
@@ -204,6 +332,12 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
                 });
                 if (useElectronWebview) {
                   wvRef.current?.reload?.();
+                } else if (useAndroidNativeWebview) {
+                  void window.wangcontrol?.embeddedWebAction?.({
+                    key: device.id,
+                    action: 'home',
+                    url: webSession.localUrl,
+                  });
                 } else if (iframeRef.current) {
                   iframeRef.current.src = webSession.localUrl;
                 }
@@ -217,27 +351,27 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
           {webSession && (
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm embedded-web-action-btn"
               onClick={onOpenExternal}
               title={`在系统默认浏览器中打开 ${webSession.localUrl}`}
             >
               <ExternalLink size={12} />
-              <span>浏览器打开</span>
+              <span className="embedded-web-action-label">浏览器打开</span>
             </button>
           )}
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm embedded-web-action-btn"
             onClick={onGoTunnelSettings}
             title="查看或新增更多内网端口转发（路由器 / 光猫 / Docker）"
           >
             <Network size={12} />
-            <span>穿透管理</span>
+            <span className="embedded-web-action-label">穿透管理</span>
           </button>
         </div>
       </div>
 
-      <div className="embedded-web-stage">
+      <div ref={stageRef} className="embedded-web-stage">
         {webSession ? (
           useElectronWebview ? (
             <webview
@@ -248,6 +382,13 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
               allowpopups={'true' as unknown as boolean}
               className="embedded-webview"
             />
+          ) : useAndroidNativeWebview ? (
+            <div className="embedded-web-native-backdrop">
+              <Globe size={28} color={isUnraid ? '#fb923c' : '#60a5fa'} style={{ opacity: 0.45 }} />
+              <div className="embedded-web-native-backdrop-text">
+                {loading ? '正在通过端到端加密隧道加载内网网页...' : `${webSession.label} (${webSession.target})`}
+              </div>
+            </div>
           ) : (
             <iframe
               key={webSession.localUrl}

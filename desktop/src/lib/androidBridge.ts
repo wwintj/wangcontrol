@@ -4,6 +4,7 @@ import { base64ToBytes, bytesToBase64 } from './protocol';
 import {
   LanHostProbeResult,
   LocalLanMediumInfo,
+  MainEmbeddedWebState,
   MainTunnelEvent,
   MainWebuiAuthRequest,
   UpdateCheckResult,
@@ -47,6 +48,22 @@ interface WangControlNativePlugin {
     remember?: boolean;
   }): Promise<{ ok: boolean }>;
   clearWebuiAuth(opts: { deviceId?: string; ruleId?: string; target?: string }): Promise<{ ok: boolean }>;
+  embeddedWebSync(opts: {
+    key: string;
+    url: string;
+    visible: boolean;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  }): Promise<{ ok: boolean; error?: string }>;
+  embeddedWebAction(opts: {
+    key: string;
+    action: 'back' | 'forward' | 'reload' | 'home' | 'hide' | 'destroy';
+    url?: string;
+  }): Promise<{ ok: boolean }>;
   openUrl(opts: { url: string }): Promise<{ ok: boolean; error?: string }>;
   vaultSecretSet(opts: { key: string; value: string }): Promise<{ ok: boolean; encrypted?: boolean; error?: string }>;
   vaultSecretGet(opts: { key: string }): Promise<{ value: string }>;
@@ -89,6 +106,10 @@ interface WangControlNativePlugin {
     eventName: 'webuiAuthRequest',
     listenerFunc: (ev: MainWebuiAuthRequest) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'embeddedWebState',
+    listenerFunc: (ev: MainEmbeddedWebState) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const Native = registerPlugin<WangControlNativePlugin>('WangControlNative');
@@ -116,6 +137,7 @@ export function initAndroidBridge(): void {
   const fullscreenListeners = new Set<(isFs: boolean) => void>();
   const tunnelListeners = new Set<(ev: MainTunnelEvent) => void>();
   const webuiAuthListeners = new Set<(req: MainWebuiAuthRequest) => void>();
+  const embeddedWebStateListeners = new Set<(ev: MainEmbeddedWebState) => void>();
 
   void Native.addListener('networkChanged', () => {
     networkListeners.forEach((fn) => {
@@ -165,6 +187,16 @@ export function initAndroidBridge(): void {
     });
   });
 
+  void Native.addListener('embeddedWebState', (ev) => {
+    embeddedWebStateListeners.forEach((fn) => {
+      try {
+        fn(ev);
+      } catch {
+        // ignore
+      }
+    });
+  });
+
   // Note: `wsOpen` is intentionally omitted on Android so connection.ts uses Chromium's
   // native C++ WebSocket directly (http://localhost Secure Context + usesCleartextTraffic=true),
   // avoiding Java<->JS base64 bridge overhead during high-framerate H.264/H.265 video streaming.
@@ -173,9 +205,9 @@ export function initAndroidBridge(): void {
     getVersion: async () => {
       try {
         const res = await Native.getVersion();
-        return res.version || '1.6.39';
+        return res.version || '1.6.40';
       } catch {
-        return '1.6.39';
+        return '1.6.40';
       }
     },
     getHostname: async () => {
@@ -358,6 +390,14 @@ export function initAndroidBridge(): void {
     },
     respondWebuiAuth: async (resp) => Native.respondWebuiAuth(resp),
     clearWebuiAuth: async (opts) => Native.clearWebuiAuth(opts),
+    embeddedWebSync: async (opts) => Native.embeddedWebSync(opts),
+    embeddedWebAction: async (opts) => Native.embeddedWebAction(opts),
+    onEmbeddedWebState: (listener) => {
+      embeddedWebStateListeners.add(listener);
+      return () => {
+        embeddedWebStateListeners.delete(listener);
+      };
+    },
     openLocalUrl: async (url) => Native.openUrl({ url }),
     openExternalUrl: async (url) => Native.openUrl({ url }),
     vaultSecretSet: async (key, value) => Native.vaultSecretSet({ key, value }),

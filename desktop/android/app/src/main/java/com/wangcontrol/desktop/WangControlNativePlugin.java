@@ -12,12 +12,15 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Environment;
@@ -28,9 +31,20 @@ import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
+import android.webkit.CookieManager;
 import android.webkit.HttpAuthHandler;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.webkit.WebViewDatabase;
+import android.widget.FrameLayout;
 import androidx.annotation.NonNull;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
@@ -92,7 +106,7 @@ import org.json.JSONObject;
 public class WangControlNativePlugin extends Plugin {
 
     private static final String DEFAULT_GITHUB_REPO = "wwintj/wangcontrol";
-    private static final String FALLBACK_VERSION = "1.6.39";
+    private static final String FALLBACK_VERSION = "1.6.40";
     private static final String VAULT_PREFS = "wangcontrol_vault_secrets";
     private static final String KEYSTORE_ALIAS = "wangcontrol_vault_aes_key";
 
@@ -135,6 +149,19 @@ public class WangControlNativePlugin extends Plugin {
     private final AtomicInteger nextWebuiAuthSeq = new AtomicInteger(1);
     private final ConcurrentHashMap<String, PendingWebuiAuth> pendingWebuiAuths = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AuthAttemptRecord> recentWebuiAuthAttempts = new ConcurrentHashMap<>();
+
+    private static final Pattern LOOPBACK_WEB_URL = Pattern.compile("^https?://127\\.0\\.0\\.1:\\d+(/|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOOPBACK_HTTPS_URL = Pattern.compile("^https://127\\.0\\.0\\.1:\\d+(/|$)", Pattern.CASE_INSENSITIVE);
+    private final ConcurrentHashMap<String, EmbeddedWebEntry> embeddedWebViews = new ConcurrentHashMap<>();
+
+    private static final class EmbeddedWebEntry {
+        final WebView webView;
+        String currentHomeUrl = "";
+
+        EmbeddedWebEntry(WebView webView) {
+            this.webView = webView;
+        }
+    }
 
     private static final class LocalSubnet {
         final String iface;
@@ -277,6 +304,12 @@ public class WangControlNativePlugin extends Plugin {
                         p.handler.cancel();
                     } catch (Exception ignored) {}
                 });
+            }
+        }
+        for (String webKey : new ArrayList<>(embeddedWebViews.keySet())) {
+            EmbeddedWebEntry entry = embeddedWebViews.remove(webKey);
+            if (entry != null) {
+                mainHandler.post(() -> destroyEmbeddedWebView(entry.webView));
             }
         }
         unregisterNetworkMonitor();
@@ -1839,6 +1872,306 @@ public class WangControlNativePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);
+    }
+
+    // =========================================================================
+    // Native Top-Level Android WebView Overlay for LAN Tunnel WebUIs
+    // (Bypasses cross-origin <iframe> X-Frame-Options / CSP / SameSite cookie /
+    //  Basic-Auth blocks for OpenWrt LuCI, UNRAID, iKuai, routers & IoT devices!)
+    // =========================================================================
+
+    private void emitEmbeddedWebState(String key, WebView wv, Boolean loading, String explicitTitle) {
+        JSObject ev = new JSObject();
+        ev.put("key", key);
+        if (loading != null) {
+            ev.put("loading", loading.booleanValue());
+        }
+        try {
+            ev.put("canGoBack", wv.canGoBack());
+            ev.put("canGoForward", wv.canGoForward());
+            String t = explicitTitle != null ? explicitTitle : wv.getTitle();
+            if (t != null && !t.isEmpty() && !t.startsWith("http://127.0.0.1") && !t.startsWith("https://127.0.0.1")) {
+                ev.put("title", t);
+            }
+        } catch (Exception ignored) {}
+        notifyListeners("embeddedWebState", ev);
+    }
+
+    private static double safeDouble(PluginCall call, String name, double fallback) {
+        Double v = call.getDouble(name, fallback);
+        return v != null && !v.isNaN() && !v.isInfinite() ? v.doubleValue() : fallback;
+    }
+
+    private void destroyEmbeddedWebView(WebView wv) {
+        if (wv == null) return;
+        try {
+            if (wv.getParent() instanceof ViewGroup) {
+                ((ViewGroup) wv.getParent()).removeView(wv);
+            }
+        } catch (Exception ignored) {}
+        try {
+            wv.stopLoading();
+            wv.loadUrl("about:blank");
+            wv.destroy();
+        } catch (Exception ignored) {}
+    }
+
+    @PluginMethod
+    public void embeddedWebSync(PluginCall call) {
+        String rawKey = call.getString("key", "");
+        String rawUrl = call.getString("url", "");
+        final String key = rawKey != null ? rawKey.trim() : "";
+        final String url = rawUrl != null ? rawUrl.trim() : "";
+        final boolean visible = Boolean.TRUE.equals(call.getBoolean("visible", false));
+        final double left = safeDouble(call, "left", 0.0);
+        final double top = safeDouble(call, "top", 0.0);
+        final double width = safeDouble(call, "width", 0.0);
+        final double height = safeDouble(call, "height", 0.0);
+        final double vpW = safeDouble(call, "viewportWidth", 1.0);
+        final double vpH = safeDouble(call, "viewportHeight", 1.0);
+
+        if (key.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+
+        mainHandler.post(() -> {
+            JSObject ret = new JSObject();
+            try {
+                Activity act = getActivity();
+                WebView capWv = getBridge() != null ? getBridge().getWebView() : null;
+                if (act == null || capWv == null) {
+                    ret.put("ok", false);
+                    call.resolve(ret);
+                    return;
+                }
+                View rootView = act.findViewById(android.R.id.content);
+                if (!(rootView instanceof FrameLayout)) {
+                    ret.put("ok", false);
+                    call.resolve(ret);
+                    return;
+                }
+                FrameLayout contentRoot = (FrameLayout) rootView;
+
+                EmbeddedWebEntry entry = embeddedWebViews.get(key);
+                if (url.isEmpty() || !LOOPBACK_WEB_URL.matcher(url).find()) {
+                    if (entry != null) {
+                        entry.webView.setVisibility(View.GONE);
+                    }
+                    ret.put("ok", true);
+                    call.resolve(ret);
+                    return;
+                }
+
+                if (entry == null) {
+                    WebView wv = new WebView(act);
+                    wv.setBackgroundColor(Color.parseColor("#0b1120"));
+                    WebSettings ws = wv.getSettings();
+                    ws.setJavaScriptEnabled(true);
+                    ws.setDomStorageEnabled(true);
+                    ws.setDatabaseEnabled(true);
+                    ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                    ws.setUseWideViewPort(true);
+                    ws.setLoadWithOverviewMode(true);
+                    ws.setBuiltInZoomControls(true);
+                    ws.setDisplayZoomControls(false);
+                    ws.setSupportMultipleWindows(false);
+                    try {
+                        CookieManager cm = CookieManager.getInstance();
+                        cm.setAcceptCookie(true);
+                        cm.setAcceptThirdPartyCookies(wv, true);
+                    } catch (Exception ignored) {}
+
+                    wv.setWebViewClient(
+                        new WebViewClient() {
+                            @Override
+                            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                                Uri u = request != null ? request.getUrl() : null;
+                                String s = u != null ? u.toString() : "";
+                                if (s.isEmpty() || LOOPBACK_WEB_URL.matcher(s).find()) {
+                                    return false;
+                                }
+                                if (s.startsWith("http://") || s.startsWith("https://")) {
+                                    try {
+                                        Intent intent = new Intent(Intent.ACTION_VIEW, u);
+                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        act.startActivity(intent);
+                                    } catch (Exception ignored) {}
+                                }
+                                return true;
+                            }
+
+                            @Override
+                            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                                String errUrl = error != null ? error.getUrl() : null;
+                                if (errUrl != null && LOOPBACK_HTTPS_URL.matcher(errUrl).find()) {
+                                    handler.proceed();
+                                    return;
+                                }
+                                handler.cancel();
+                            }
+
+                            @Override
+                            public void onReceivedHttpAuthRequest(
+                                WebView view,
+                                HttpAuthHandler handler,
+                                String host,
+                                String realm
+                            ) {
+                                if (host != null && (host.equals("127.0.0.1") || host.startsWith("127.0.0.1:"))) {
+                                    String authHost = host;
+                                    if (!authHost.contains(":")) {
+                                        EmbeddedWebEntry curEntry = embeddedWebViews.get(key);
+                                        String candidateUrl = view != null ? view.getUrl() : null;
+                                        if (candidateUrl == null || !LOOPBACK_WEB_URL.matcher(candidateUrl).find()) {
+                                            candidateUrl = curEntry != null ? curEntry.currentHomeUrl : null;
+                                        }
+                                        if (candidateUrl != null) {
+                                            try {
+                                                int p = Uri.parse(candidateUrl).getPort();
+                                                if (p > 0) {
+                                                    authHost = "127.0.0.1:" + p;
+                                                }
+                                            } catch (Exception ignored) {}
+                                        }
+                                    }
+                                    if (handleWebViewHttpAuthInternal(handler, authHost, realm)) {
+                                        return;
+                                    }
+                                }
+                                handler.cancel();
+                            }
+
+                            @Override
+                            public void onPageStarted(WebView view, String pageUrl, Bitmap favicon) {
+                                emitEmbeddedWebState(key, view, Boolean.TRUE, null);
+                            }
+
+                            @Override
+                            public void onPageFinished(WebView view, String pageUrl) {
+                                emitEmbeddedWebState(key, view, Boolean.FALSE, null);
+                            }
+                        }
+                    );
+                    wv.setWebChromeClient(
+                        new WebChromeClient() {
+                            @Override
+                            public void onReceivedTitle(WebView view, String title) {
+                                emitEmbeddedWebState(key, view, null, title);
+                            }
+                        }
+                    );
+
+                    entry = new EmbeddedWebEntry(wv);
+                    embeddedWebViews.put(key, entry);
+                    contentRoot.addView(wv, new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START));
+                }
+
+                WebView wv = entry.webView;
+                int capW = capWv.getWidth();
+                int capH = capWv.getHeight();
+                if (capW > 0 && capH > 0 && vpW > 0 && vpH > 0 && width > 4 && height > 4) {
+                    int[] capLoc = new int[2];
+                    int[] rootLoc = new int[2];
+                    capWv.getLocationInWindow(capLoc);
+                    contentRoot.getLocationInWindow(rootLoc);
+                    int offX = capLoc[0] - rootLoc[0] - contentRoot.getPaddingLeft();
+                    int offY = capLoc[1] - rootLoc[1] - contentRoot.getPaddingTop();
+                    float sx = (float) (capW / vpW);
+                    float sy = (float) (capH / vpH);
+                    int pxLeft = offX + Math.round((float) (left * sx));
+                    int pxTop = offY + Math.round((float) (top * sy));
+                    int pxW = Math.max(1, Math.round((float) (width * sx)));
+                    int pxH = Math.max(1, Math.round((float) (height * sy)));
+
+                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) wv.getLayoutParams();
+                    if (
+                        lp == null ||
+                        lp.width != pxW ||
+                        lp.height != pxH ||
+                        lp.leftMargin != pxLeft ||
+                        lp.topMargin != pxTop
+                    ) {
+                        FrameLayout.LayoutParams nextLp = new FrameLayout.LayoutParams(
+                            pxW,
+                            pxH,
+                            Gravity.TOP | Gravity.START
+                        );
+                        nextLp.leftMargin = pxLeft;
+                        nextLp.topMargin = pxTop;
+                        wv.setLayoutParams(nextLp);
+                    }
+                }
+
+                if (!url.equals(entry.currentHomeUrl)) {
+                    entry.currentHomeUrl = url;
+                    wv.loadUrl(url);
+                }
+
+                boolean shouldShow = visible && width > 10 && height > 10;
+                boolean wasVisible = wv.getVisibility() == View.VISIBLE;
+                wv.setVisibility(shouldShow ? View.VISIBLE : View.GONE);
+                if (shouldShow && !wasVisible) {
+                    wv.bringToFront();
+                }
+
+                ret.put("ok", true);
+                call.resolve(ret);
+            } catch (Exception e) {
+                ret.put("ok", false);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "embeddedWebSync failed");
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void embeddedWebAction(PluginCall call) {
+        String rawKey = call.getString("key", "");
+        String rawAction = call.getString("action", "");
+        String rawUrl = call.getString("url", "");
+        final String key = rawKey != null ? rawKey.trim() : "";
+        final String action = rawAction != null ? rawAction.trim().toLowerCase(Locale.ROOT) : "";
+        final String url = rawUrl != null ? rawUrl.trim() : "";
+        mainHandler.post(() -> {
+            EmbeddedWebEntry entry = embeddedWebViews.get(key);
+            if (entry != null) {
+                WebView wv = entry.webView;
+                try {
+                    switch (action) {
+                        case "back":
+                            if (wv.canGoBack()) wv.goBack();
+                            break;
+                        case "forward":
+                            if (wv.canGoForward()) wv.goForward();
+                            break;
+                        case "reload":
+                            wv.reload();
+                            break;
+                        case "home":
+                            if (!url.isEmpty() && LOOPBACK_WEB_URL.matcher(url).find()) {
+                                entry.currentHomeUrl = url;
+                                wv.loadUrl(url);
+                            } else if (!entry.currentHomeUrl.isEmpty()) {
+                                wv.loadUrl(entry.currentHomeUrl);
+                            }
+                            break;
+                        case "hide":
+                            wv.setVisibility(View.GONE);
+                            break;
+                        case "destroy":
+                            embeddedWebViews.remove(key, entry);
+                            destroyEmbeddedWebView(wv);
+                            break;
+                    }
+                } catch (Exception ignored) {}
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        });
     }
 
     // =========================================================================

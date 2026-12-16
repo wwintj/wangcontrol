@@ -9423,7 +9423,15 @@ body.fleet-reordering * {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 44%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.embedded-web-quick::-webkit-scrollbar {
+  display: none;
 }
 
 .embedded-web-quick-pill {
@@ -9440,7 +9448,8 @@ body.fleet-reordering * {
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
-  max-width: 130px;
+  flex-shrink: 0;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -9478,6 +9487,99 @@ body.fleet-reordering * {
   flex-direction: column;
   background: #0b0f17;
   position: relative;
+}
+
+.embedded-web-native-backdrop {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  background: #0b1120;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.embedded-web-native-backdrop-text {
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 768px) {
+  .embedded-web-bar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+
+  .embedded-web-nav {
+    order: 1;
+    gap: 3px;
+  }
+
+  .embedded-web-nav .btn-icon {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+  }
+
+  .embedded-web-addr {
+    order: 2;
+    flex: 1 1 80px;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+    gap: 5px;
+  }
+
+  .embedded-web-addr-title {
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .embedded-web-addr-target {
+    display: none;
+  }
+
+  .embedded-web-actions {
+    order: 3;
+    gap: 4px;
+  }
+
+  .embedded-web-actions .btn-icon,
+  .embedded-web-actions .embedded-web-action-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .embedded-web-action-label {
+    display: none;
+  }
+
+  .embedded-web-quick {
+    order: 4;
+    flex: 1 0 100%;
+    max-width: 100%;
+    width: 100%;
+    padding-top: 2px;
+    gap: 6px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .embedded-web-quick-pill {
+    height: 26px;
+    padding: 0 10px;
+    max-width: 160px;
+  }
 }
 
 .embedded-webview {
