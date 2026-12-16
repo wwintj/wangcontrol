@@ -249,7 +249,7 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ width: 516 }}>
+      <div className="modal-card trf-settings-modal" style={{ width: 516 }}>
         <div className="modal-title" style={{ marginBottom: 6 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
             <span className="settings-nav-icon blue">
@@ -304,7 +304,7 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
         </div>
 
         <div className="settings-group-card" style={{ marginBottom: 12 }}>
-          <div style={{ display: 'flex', gap: 10 }}>
+          <div className="trf-settings-2col">
             <div className="field" style={{ flex: 1 }}>
               <label>每月流量重置日（账单日）</label>
               <select
@@ -401,7 +401,7 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
 
           {cfgCalibrate && (
             <div style={{ marginTop: 10 }}>
-              <div style={{ display: 'flex', gap: 10, marginBottom: 8 }}>
+              <div className="trf-calib-inputs">
                 <div className="field" style={{ flex: 1, marginBottom: 0 }}>
                   <label>本周期已用出站 ↑ (GB)</label>
                   <input
@@ -427,7 +427,7 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
                   />
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="trf-calib-actions">
                 {bootNic && (
                   <button
                     type="button"
@@ -486,12 +486,12 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
           </div>
 
           <div className="settings-group-card" style={{ marginBottom: 10 }}>
-            <div className="settings-group-head">
-              <div className="settings-group-title">
-                <Cloud size={14} color="#38bdf8" />
-                <span>BandwagonHost · KiwiVM API v1</span>
+            <div className="settings-group-head trf-kiwi-card-head">
+              <div className="settings-group-title" style={{ minWidth: 0 }}>
+                <Cloud size={14} color="#38bdf8" style={{ flexShrink: 0 }} />
+                <span className="trf-kiwi-api-title">BandwagonHost · KiwiVM API v1</span>
               </div>
-              <span className="badge badge-green">E2EE 加密同步</span>
+              <span className="badge badge-green" style={{ flexShrink: 0 }}>E2EE 加密同步</span>
             </div>
 
             <div className="field" style={{ marginBottom: 10 }}>
@@ -590,12 +590,11 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
             </div>
           )}
 
-          <div className="modal-footer">
+          <div className={`modal-footer trf-kiwi-footer ${hasKiwiBinding ? 'has-binding' : ''}`}>
             {hasKiwiBinding && (
               <button
                 type="button"
-                className="btn"
-                style={{ marginRight: 'auto', color: '#f87171', borderColor: 'rgba(248,113,113,0.34)' }}
+                className="btn trf-kiwi-unbind-btn"
                 disabled={kiwiTesting}
                 onClick={handleUnbindKiwi}
               >
@@ -606,7 +605,7 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
             {hasKiwiBinding && onOpenVpsPanel && (
               <button
                 type="button"
-                className="btn"
+                className="btn trf-kiwi-panel-open-btn"
                 disabled={kiwiTesting}
                 onClick={() => {
                   onClose();
@@ -616,13 +615,12 @@ export const TrafficSettingsModal: React.FC<TrafficSettingsModalProps> = ({
                 打开 VPS 面板
               </button>
             )}
-            <button type="button" className="btn" disabled={kiwiTesting} onClick={onClose}>
+            <button type="button" className="btn trf-kiwi-close-btn" disabled={kiwiTesting} onClick={onClose}>
               关闭
             </button>
             <button
               type="button"
-              className="btn btn-primary"
-              style={{ width: 148, justifyContent: 'center' }}
+              className="btn btn-primary trf-kiwi-save-btn"
               disabled={kiwiTesting || !kiwiVeid.trim() || !kiwiApiKey.trim()}
               onClick={() => void handleTestAndSaveKiwi()}
             >

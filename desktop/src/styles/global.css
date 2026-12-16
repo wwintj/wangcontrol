@@ -9562,6 +9562,57 @@ body.fleet-reordering * {
   white-space: nowrap;
 }
 
+.trf-settings-2col {
+  display: flex;
+  gap: 10px;
+}
+
+.trf-calib-inputs {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.trf-calib-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trf-kiwi-unbind-btn {
+  margin-right: auto;
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.34);
+}
+
+.trf-kiwi-save-btn {
+  width: 148px;
+  justify-content: center;
+}
+
+.kiwi-refresh-btn {
+  width: 92px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kiwi-snap-create-row {
+  display: flex;
+  gap: 8px;
+}
+
+.kiwi-snap-create-btn {
+  width: 112px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kiwi-footer-close-btn {
+  width: 88px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .kiwi-modal {
   width: 760px;
   height: 644px;
@@ -12376,6 +12427,362 @@ body.fleet-reordering * {
   .transfer-card {
     width: calc(100vw - 24px) !important;
     right: 12px !important;
+  }
+
+  /* 6. TrafficSettingsModal (月度流量统计设置) mobile layout: zero edge clipping, crisp 2-row footer */
+  .modal-card.trf-settings-modal {
+    padding: 14px 13px !important;
+  }
+
+  .trf-settings-modal .modal-title {
+    font-size: 14px;
+    gap: 8px;
+  }
+
+  .trf-settings-modal .trf-modal-tabs {
+    margin-bottom: 10px;
+  }
+
+  .trf-settings-modal .trf-modal-tab {
+    font-size: 12px;
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .trf-settings-2col,
+  .trf-calib-inputs {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .trf-kiwi-card-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .trf-kiwi-api-title {
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .trf-settings-modal .kiwi-preview-dc {
+    white-space: normal;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .trf-kiwi-footer {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .trf-kiwi-footer .btn {
+    width: 100% !important;
+    margin: 0 !important;
+    justify-content: center;
+    padding: 0 8px;
+    min-height: 36px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .trf-kiwi-footer .trf-kiwi-save-btn:nth-child(3):last-child {
+    grid-column: 1 / -1;
+  }
+
+  /* 7. VpsProviderModal (搬瓦工 KiwiVM 面板) mobile layout: zero overlaps, 2-col specs, 2x2 power, card-stacked snapshots & DCs */
+  .modal-card.kiwi-modal {
+    padding: 0 !important;
+    overflow: hidden !important;
+    height: min(86dvh, 740px) !important;
+    max-height: calc(100dvh - 24px) !important;
+  }
+
+  .kiwi-desktop-only {
+    display: none;
+  }
+
+  .kiwi-modal-header {
+    padding: 12px 13px 10px;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .kiwi-modal-title {
+    flex-wrap: wrap;
+    white-space: normal;
+    gap: 5px;
+    font-size: 13.5px;
+    line-height: 1.3;
+  }
+
+  .kiwi-modal-title-text {
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .kiwi-veid-badge {
+    font-size: 10.5px;
+    padding: 1px 6px;
+  }
+
+  .kiwi-modal-sub {
+    white-space: normal;
+    line-height: 1.35;
+    font-size: 11px;
+    margin-top: 3px;
+  }
+
+  .kiwi-tab-bar {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+
+  .kiwi-tab-btn {
+    height: 32px;
+    font-size: 11.5px;
+    gap: 4px;
+    padding: 0 4px;
+  }
+
+  .kiwi-modal-body {
+    padding: 10px 11px;
+    overflow-x: hidden;
+  }
+
+  .kiwi-modal .settings-group-card {
+    padding: 10px 11px;
+  }
+
+  .kiwi-modal .settings-group-head {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin-bottom: 8px;
+  }
+
+  .kiwi-modal .settings-group-title {
+    flex-wrap: wrap;
+    gap: 5px;
+    flex: 1 1 auto;
+  }
+
+  .kiwi-refresh-btn {
+    width: auto;
+    min-width: 68px;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  .kiwi-head-hint {
+    white-space: normal;
+    line-height: 1.4;
+    flex: 1 1 100%;
+    font-size: 11px;
+  }
+
+  .kiwi-dc-strip {
+    height: auto;
+    min-height: 28px;
+    padding: 6px 9px;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .kiwi-dc-text {
+    white-space: normal;
+    line-height: 1.4;
+    word-break: break-word;
+    font-size: 11px;
+  }
+
+  .kiwi-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .kiwi-info-cell {
+    padding: 7px 8px;
+  }
+
+  .kiwi-info-v {
+    font-size: 11.5px;
+  }
+
+  .kiwi-info-v-row {
+    flex-wrap: wrap;
+    gap: 2px 0;
+  }
+
+  .kiwi-ip-copy,
+  .kiwi-port-copy {
+    font-size: 11.5px;
+    gap: 3px;
+  }
+
+  .kiwi-ip-sep {
+    margin: 0 2px 0 4px;
+  }
+
+  .kiwi-reset-badge {
+    font-size: 10.5px;
+    padding: 2px 6px;
+  }
+
+  .kiwi-traffic-used {
+    font-size: 18px;
+  }
+
+  .kiwi-traffic-hint {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    line-height: 1.45;
+  }
+
+  .kiwi-power-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .kiwi-power-btn {
+    height: 36px;
+    font-size: 12px;
+    padding: 0 6px;
+    gap: 5px;
+  }
+
+  .kiwi-inline-confirm {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .kiwi-inline-confirm > div {
+    justify-content: flex-end;
+  }
+
+  .kiwi-snap-create-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .kiwi-snap-create-btn {
+    width: 100%;
+    height: 36px;
+  }
+
+  .kiwi-table thead {
+    display: none;
+  }
+
+  .kiwi-table,
+  .kiwi-table tbody,
+  .kiwi-table tr,
+  .kiwi-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .kiwi-table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px 8px;
+    padding: 10px 11px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .kiwi-table tr:last-child {
+    border-bottom: none;
+  }
+
+  .kiwi-table td {
+    padding: 0 !important;
+    border-bottom: none !important;
+    min-width: 0;
+  }
+
+  .kiwi-table td[colspan] {
+    grid-column: 1 / -1;
+  }
+
+  .kiwi-table td:nth-child(1) {
+    grid-column: 1 / -1;
+  }
+
+  .kiwi-table td:nth-child(2) {
+    grid-column: 1 / 2;
+    text-align: left !important;
+    align-self: center;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+
+  .kiwi-table td:nth-child(3) {
+    grid-column: 2 / 3;
+    align-self: center;
+  }
+
+  .kiwi-table td:nth-child(4) {
+    grid-column: 3 / 4;
+    align-self: center;
+  }
+
+  .kiwi-loc-list {
+    max-height: 46dvh;
+  }
+
+  .kiwi-loc-row {
+    height: auto;
+    min-height: 44px;
+    padding: 8px 10px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+  }
+
+  .kiwi-loc-main {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .kiwi-loc-id {
+    width: auto;
+  }
+
+  .kiwi-loc-desc {
+    white-space: normal;
+    line-height: 1.35;
+    font-size: 11.5px;
+  }
+
+  .kiwi-loc-tags {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .kiwi-modal-footer {
+    padding: 9px 12px;
+    gap: 8px;
+  }
+
+  .kiwi-footer-hint {
+    font-size: 11px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .kiwi-footer-close-btn {
+    width: 72px;
+    height: 32px;
   }
 }
 

@@ -336,9 +336,9 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
             </span>
             <div style={{ minWidth: 0 }}>
               <div className="kiwi-modal-title">
-                <span>搬瓦工 KiwiVM 面板 — {hostLabel}</span>
+                <span className="kiwi-modal-title-text">搬瓦工 KiwiVM 面板 — {hostLabel}</span>
                 {binding && (
-                  <span className="badge badge-blue" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  <span className="badge badge-blue kiwi-veid-badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
                     VEID #{binding.veid}
                   </span>
                 )}
@@ -428,7 +428,15 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                     <span className="kiwi-card-title-text">实例实时状态</span>
                     {liveInfo && (
                       <span className={`badge ${liveInfo.suspended ? 'badge-red' : isRunning ? 'badge-green' : 'badge-amber'}`}>
-                        {liveInfo.suspended ? '已暂停' : isRunning ? '运行中 Running' : liveInfo.veStatus}
+                        {liveInfo.suspended ? (
+                          '已暂停'
+                        ) : isRunning ? (
+                          <>
+                            运行中<span className="kiwi-desktop-only"> Running</span>
+                          </>
+                        ) : (
+                          liveInfo.veStatus
+                        )}
                       </span>
                     )}
                     {liveInfo?.nodeDatacenter && (
@@ -439,13 +447,14 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    className="btn btn-sm"
-                    style={{ width: 92, justifyContent: 'center', flexShrink: 0 }}
+                    className="btn btn-sm kiwi-refresh-btn"
                     disabled={loadingLive}
                     onClick={() => void loadLive(binding, true)}
                   >
                     <RefreshCw size={12} className={loadingLive ? 'spin' : ''} />
-                    {loadingLive ? '同步中' : '刷新状态'}
+                    <span>
+                      {loadingLive ? '同步中' : <>刷新<span className="kiwi-desktop-only">状态</span></>}
+                    </span>
                   </button>
                 </div>
 
@@ -547,8 +556,9 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                     )}
                   </div>
                   {resetInfo && (
-                    <span className="badge badge-muted" style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
-                      下次重置 {resetInfo.dateStr} · 剩 {resetInfo.daysLeft} 天
+                    <span className="badge badge-muted kiwi-reset-badge" style={{ fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                      <span className="kiwi-desktop-only">下次重置 </span>
+                      {resetInfo.dateStr} · 剩 {resetInfo.daysLeft} 天
                     </span>
                   )}
                 </div>
@@ -682,10 +692,10 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                   </button>
                 </div>
 
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="kiwi-snap-create-row">
                   <input
                     className="glass-input"
-                    style={{ flex: 1 }}
+                    style={{ flex: 1, minWidth: 0 }}
                     type="text"
                     placeholder="快照备注（可选，例如：升级内核前备份）"
                     value={snapDesc}
@@ -694,8 +704,7 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
                   />
                   <button
                     type="button"
-                    className="btn btn-primary"
-                    style={{ width: 112, justifyContent: 'center' }}
+                    className="btn btn-primary kiwi-snap-create-btn"
                     disabled={creatingSnap}
                     onClick={() => void handleCreateSnapshot()}
                   >
@@ -974,10 +983,10 @@ export const VpsProviderModal: React.FC<VpsProviderModalProps> = ({
         </div>
 
         <div className="kiwi-modal-footer">
-          <span className="field-hint" style={{ margin: 0 }}>
+          <span className="field-hint kiwi-footer-hint" style={{ margin: 0 }}>
             {binding ? `已绑定搬瓦工 KiwiVM · VEID #${binding.veid}` : '尚未绑定搬瓦工 KiwiVM API'}
           </span>
-          <button type="button" className="btn" style={{ width: 88, justifyContent: 'center' }} onClick={onClose}>
+          <button type="button" className="btn kiwi-footer-close-btn" onClick={onClose}>
             关闭
           </button>
         </div>
