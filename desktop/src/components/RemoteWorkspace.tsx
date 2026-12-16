@@ -196,7 +196,7 @@ const PRESETS: Record<
   { label: string; quality: number; max_fps: number; maxWidth: number; bitrate_kbps: number }
 > = {
   'gaming-120': { label: '电竞 120Hz', quality: 86, max_fps: 120, maxWidth: 0, bitrate_kbps: 25000 },
-  'lan-4k': { label: '原生 4K', quality: 84, max_fps: 60, maxWidth: 0, bitrate_kbps: 18000 },
+  'lan-4k': { label: '原生 4K', quality: 84, max_fps: 60, maxWidth: 0, bitrate_kbps: 22000 },
   'lan-fast': { label: '极速 2K', quality: 76, max_fps: 60, maxWidth: 2560, bitrate_kbps: 10000 },
   smooth: { label: '流畅 1080p', quality: 68, max_fps: 60, maxWidth: 1920, bitrate_kbps: 5000 },
   travel: { label: '省流中转', quality: 48, max_fps: 30, maxWidth: 1600, bitrate_kbps: 1500 },

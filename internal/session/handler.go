@@ -840,13 +840,13 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 					cancel()
 					return
 				}
-				// On continuous GPU zero-copy streams (-g = 1~2s), a fresh IDR naturally arrives within
-				// <= 2s (faster than killing & re-initializing FFmpeg DXGI/NVENC/AMF!). Only restart on an
-				// explicit forceKey if the stream has been running > 2.2s and hasn't emitted an IDR recently.
+				// On continuous GPU zero-copy streams (-g = 2~3s), a fresh IDR naturally arrives within
+				// <= 3s (faster than killing & re-initializing FFmpeg DXGI/NVENC/AMF!). Only restart on an
+				// explicit forceKey if the stream has been running > 3.2s and hasn't emitted an IDR recently.
 				if h.forceKey.Load() {
 					lastKey := lastKeySentAtMs.Load()
-					recentKey := lastKey > 0 && time.Since(time.UnixMilli(lastKey)) < 2200*time.Millisecond
-					if time.Since(streamStartedAt) < 2200*time.Millisecond || recentKey {
+					recentKey := lastKey > 0 && time.Since(time.UnixMilli(lastKey)) < 3200*time.Millisecond
+					if time.Since(streamStartedAt) < 3200*time.Millisecond || recentKey {
 						h.forceKey.Store(false)
 					} else {
 						cancel()
@@ -869,9 +869,9 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			dropStartedAt = time.Time{}
 			lastKeySentAtMs.Store(time.Now().UnixMilli())
 		} else if droppingUntilKey {
-			// Safety guard: if an encoder fails to emit a periodic IDR within 4.5s (2s GOP + headroom),
+			// Safety guard: if an encoder fails to emit a periodic IDR within 6.0s (3s GOP + headroom),
 			// restart the stream cleanly to generate an immediate IDR instead of staying stuck at 0fps!
-			if !dropStartedAt.IsZero() && time.Since(dropStartedAt) > 4500*time.Millisecond {
+			if !dropStartedAt.IsZero() && time.Since(dropStartedAt) > 6000*time.Millisecond {
 				return errors.New("keyframe starvation while recovering from congestion")
 			}
 			// Keep draining FFmpeg stdout immediately so stale frames NEVER pile up in OS pipes!

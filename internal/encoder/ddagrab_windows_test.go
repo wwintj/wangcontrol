@@ -29,15 +29,16 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		"-filter_hw_device amf",
 		"vsrc_amf=monitor_index=0:framerate=60:capture_mode=keep_framerate,vpp_amf=format=nv12",
 		"-c:v h264_amf",
-		"-g 120",
+		"-g 180",
 		"-b:v 15000k",
-		"-maxrate 16500k",
-		"-bufsize 3750k",
+		"-maxrate 21000k",
+		"-bufsize 7500k",
 		"-profile:v high",
+		"-quality balanced",
 		"-level:v 5.1",
-		"-header_spacing 120",
-		"-force_key_frames expr:gte(t,n_forced*2+2)",
-		"-max_au_size 1050000",
+		"-header_spacing 180",
+		"-force_key_frames expr:gte(t,n_forced*3+3)",
+		"-max_au_size 1275000",
 		"-frame_skipping 0",
 		"-filler_data 0",
 		"-preanalysis 0",
@@ -65,8 +66,9 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		"vsrc_amf=monitor_index=1:framerate=60:capture_mode=keep_framerate,vpp_amf=w=1920:h=1080:format=nv12",
 		"-c:v hevc_amf",
 		"-profile:v main",
-		"-force_key_frames expr:gte(t,n_forced*2+2)",
-		"-max_au_size 700000",
+		"-quality balanced",
+		"-force_key_frames expr:gte(t,n_forced*3+3)",
+		"-max_au_size 850000",
 		"-skip_frame 0",
 		"-filler_data 0",
 		"-forced_idr 1",
@@ -99,7 +101,7 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		t.Fatalf("AMD fallback must use ddagrab->hwdownload->nv12 to avoid AMF error 18:\n%s", fbCmd)
 	}
 
-	// 4. NVIDIA NVENC native stays on pure D3D11 ddagrab zero-copy (no hwdownload)
+	// 4. NVIDIA NVENC native stays on pure D3D11 ddagrab zero-copy with sharp-text VBR + Spatial AQ + 3s GOP
 	nvNative := buildDirectVideoArgs(DirectVideoOptions{
 		AdapterIdx:       0,
 		OutputIdx:        0,
@@ -107,7 +109,7 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		SrcHeight:        2160,
 		MonitorRefreshHz: 60,
 		FPS:              60,
-		BitrateKbps:      25000,
+		BitrateKbps:      22000,
 	}, "h264_nvenc", false, true)
 	if nvNative.UsesAMFCapture {
 		t.Fatalf("NVIDIA must not use vsrc_amf")
@@ -115,5 +117,34 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 	nvCmd := join(nvNative.Args)
 	if strings.Contains(nvCmd, "hwdownload") || !strings.Contains(nvCmd, "-init_hw_device d3d11va=d3d:0") {
 		t.Fatalf("NVIDIA native should remain pure D3D11 zero-copy:\n%s", nvCmd)
+	}
+	for _, want := range []string{
+		"-g 180",
+		"-b:v 22000k",
+		"-maxrate 30800k",
+		"-bufsize 10000k",
+		"-preset p3",
+		"-tune ll",
+		"-rc vbr",
+		"-spatial-aq 1",
+		"-aq-strength 8",
+		"-rc-lookahead 0",
+		"-no-scenecut 1",
+		"-qmin 14 -qmax 30",
+	} {
+		if !strings.Contains(nvCmd, want) {
+			t.Fatalf("NVIDIA h264_nvenc args missing %q:\n%s", want, nvCmd)
+		}
+	}
+
+	// 5. Low-bitrate Relay NVENC stream omits qmax clamp so it never overshoots narrow WAN caps
+	nvRelay := buildDirectVideoArgs(DirectVideoOptions{
+		SrcWidth:    1920,
+		SrcHeight:   1080,
+		FPS:         30,
+		BitrateKbps: 1500,
+	}, "h264_nvenc", false, true)
+	if strings.Contains(join(nvRelay.Args), "-qmax") {
+		t.Fatalf("low-bitrate NVENC relay stream should not enforce -qmax:\n%s", join(nvRelay.Args))
 	}
 }

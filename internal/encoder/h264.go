@@ -404,10 +404,20 @@ func encoderExtraArgs(enc string) []string {
 			"-x264-params", "repeat-headers=1:annexb=1:bframes=0:aud=1:rc-lookahead=0:sync-lookahead=0:sliced-threads=1",
 		}
 	case "h264_nvenc":
+		// Sharp-text low-latency VBR tuning for remote desktop scrolling:
+		// - preset p3 + tune ll + rc vbr eliminates -tune ull's implicit strict 1-frame CBR blur on scrolling text
+		// - spatial-aq 1 (strength 8) concentrates bits on crisp high-contrast text edges instead of flat backgrounds
+		// - rc-lookahead 0 + zerolatency 1 + delay 0 preserves 0-frame encode buffering (~2ms on RTX 4060 4K60)
+		// - no-scenecut 1 prevents fast scrolling from falsely triggering blurry mid-GOP IDR bursts
 		return []string{
 			"-profile:v", "high",
-			"-preset", "p1",
-			"-tune", "ull",
+			"-preset", "p3",
+			"-tune", "ll",
+			"-rc", "vbr",
+			"-spatial-aq", "1",
+			"-aq-strength", "8",
+			"-rc-lookahead", "0",
+			"-no-scenecut", "1",
 			"-zerolatency", "1",
 			"-delay", "0",
 			"-aud", "1",
@@ -416,8 +426,13 @@ func encoderExtraArgs(enc string) []string {
 	case "hevc_nvenc":
 		return []string{
 			"-profile:v", "main",
-			"-preset", "p1",
-			"-tune", "ull",
+			"-preset", "p3",
+			"-tune", "ll",
+			"-rc", "vbr",
+			"-spatial-aq", "1",
+			"-aq-strength", "8",
+			"-rc-lookahead", "0",
+			"-no-scenecut", "1",
 			"-zerolatency", "1",
 			"-delay", "0",
 			"-aud", "1",
@@ -426,6 +441,7 @@ func encoderExtraArgs(enc string) []string {
 	case "h264_amf":
 		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700):
 		// - profile high avoids invalid Main+constraint_set5 (avc1.4D0434) rejected by WebCodecs/VideoToolbox
+		// - quality balanced delivers noticeably sharper scrolling UI text than speed at 0 latency penalty
 		// - preanalysis 0 + forced_idr 1 + force_key_frames ensures clean periodic true NAL_5 IDRs
 		// - async_depth 1 disables AMD's default 16-frame buffering lag
 		// - frame_skipping 0 + filler_data 0 prevent rate-control 0fps frame drops after IDR spikes & filler waste
@@ -433,7 +449,7 @@ func encoderExtraArgs(enc string) []string {
 			"-profile:v", "high",
 			"-usage", "ultralowlatency",
 			"-latency", "1",
-			"-quality", "speed",
+			"-quality", "balanced",
 			"-rc", "vbr_latency",
 			"-preencode", "0",
 			"-preanalysis", "0",
@@ -450,7 +466,7 @@ func encoderExtraArgs(enc string) []string {
 			"-profile:v", "main",
 			"-usage", "ultralowlatency",
 			"-latency", "1",
-			"-quality", "speed",
+			"-quality", "balanced",
 			"-rc", "vbr_latency",
 			"-preencode", "0",
 			"-preanalysis", "0",
@@ -490,6 +506,20 @@ func vaapiQPForBitrate(bitrateKbps int) int {
 		return 26
 	default:
 		return 29
+	}
+}
+
+// nvencQPClampArgs prevents NVIDIA NVENC from spiking QP into blurry text blocks during
+// high-motion 4K/2K/1080p scrolling on LAN/Direct links, while leaving low-bitrate Relay
+// streams (< 4 Mbps) unconstrained so they never exceed narrow WAN bandwidth budgets.
+func nvencQPClampArgs(bitrateKbps int) []string {
+	switch {
+	case bitrateKbps >= 8000:
+		return []string{"-qmin", "14", "-qmax", "30"}
+	case bitrateKbps >= 4000:
+		return []string{"-qmin", "16", "-qmax", "34"}
+	default:
+		return nil
 	}
 }
 
@@ -801,6 +831,9 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		args = append(args, vaapiRCArgs(vaapiMode, bitrateKbps)...)
 	} else {
 		args = append(args, encoderExtraArgs(enc)...)
+		if enc == "h264_nvenc" {
+			args = append(args, nvencQPClampArgs(bitrateKbps)...)
+		}
 	}
 	args = append(args, "-flush_packets", "1", "-f", "h264", "pipe:1")
 

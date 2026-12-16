@@ -179,6 +179,9 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 		args = append(args, vaapiRCArgs(opts.VAAPIRCMode, bitrate)...)
 	} else {
 		args = append(args, encoderExtraArgs(enc)...)
+		if enc == "h264_nvenc" || enc == "hevc_nvenc" {
+			args = append(args, nvencQPClampArgs(bitrate)...)
+		}
 	}
 	outFmt := "h264"
 	if useHEVC {
