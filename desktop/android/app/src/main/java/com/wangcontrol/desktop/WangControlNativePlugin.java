@@ -89,7 +89,7 @@ import org.json.JSONObject;
 public class WangControlNativePlugin extends Plugin {
 
     private static final String DEFAULT_GITHUB_REPO = "wwintj/wangcontrol";
-    private static final String FALLBACK_VERSION = "1.6.29";
+    private static final String FALLBACK_VERSION = "1.6.30";
     private static final String VAULT_PREFS = "wangcontrol_vault_secrets";
     private static final String KEYSTORE_ALIAS = "wangcontrol_vault_aes_key";
 

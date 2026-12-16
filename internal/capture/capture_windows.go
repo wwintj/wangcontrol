@@ -59,8 +59,11 @@ const (
 
 	uoiName             = 2
 	desktopReadObjects  = 0x0001
+	desktopCreateWindow = 0x0002
+	desktopHookControl  = 0x0008
 	desktopWriteObjects = 0x0080
 	desktopSwitchDesk   = 0x0100
+	desktopAllAccess    = 0x000F01FF
 	genericAll          = 0x10000000
 
 	cursorShowing = 0x00000001
@@ -174,12 +177,21 @@ func initDPIAwareness() {
 // (Default, Winlogon, ScreenSaver) WITHOUT mutating the caller thread's desktop assignment,
 // making it safe to call from arbitrary net/http goroutines.
 func InputDesktopName() string {
+	if name, ok := InputDesktopNameChecked(); ok && name != "" {
+		return name
+	}
+	return "Default"
+}
+
+// InputDesktopNameChecked inspects the active input desktop name without mutating the thread desktop,
+// also reporting whether OpenInputDesktop succeeded.
+func InputDesktopNameChecked() (string, bool) {
 	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, desktopReadObjects)
 	if hDesk == 0 {
 		hDesk, _, _ = procOpenInputDesktop.Call(0, 0, genericAll)
 	}
 	if hDesk == 0 {
-		return "Default"
+		return "", false
 	}
 	defer procCloseDesktop.Call(hDesk)
 
@@ -198,18 +210,32 @@ func InputDesktopName() string {
 			name = s
 		}
 	}
-	return name
+	return name, true
 }
 
 // SwitchToInputDesktop attaches the current OS thread to whichever Windows desktop
 // is currently receiving input (Default, Winlogon for UAC/Lock screen, ScreenSaver).
 func SwitchToInputDesktop() string {
-	hDesk, _, _ := procOpenInputDesktop.Call(0, 0, genericAll)
+	name, _, _ := SwitchToInputDesktopChecked()
+	return name
+}
+
+// SwitchToInputDesktopChecked attaches the current OS thread to the active Windows input desktop
+// and reports whether SetThreadDesktop succeeded so callers can recover on a fresh OS thread if needed.
+func SwitchToInputDesktopChecked() (string, bool, error) {
+	hDesk, _, openErr := procOpenInputDesktop.Call(0, 0, genericAll)
 	if hDesk == 0 {
-		hDesk, _, _ = procOpenInputDesktop.Call(0, 0, desktopReadObjects|desktopWriteObjects|desktopSwitchDesk)
+		hDesk, _, openErr = procOpenInputDesktop.Call(0, 0, desktopAllAccess)
 	}
 	if hDesk == 0 {
-		return "Default"
+		hDesk, _, openErr = procOpenInputDesktop.Call(
+			0,
+			0,
+			desktopReadObjects|desktopWriteObjects|desktopSwitchDesk|desktopCreateWindow|desktopHookControl,
+		)
+	}
+	if hDesk == 0 {
+		return "Default", false, fmt.Errorf("OpenInputDesktop: %v", openErr)
 	}
 	defer procCloseDesktop.Call(hDesk)
 
@@ -224,10 +250,15 @@ func SwitchToInputDesktop() string {
 		uintptr(unsafe.Pointer(&needed)),
 	)
 	if r != 0 {
-		name = windows.UTF16ToString(buf[:])
+		if s := windows.UTF16ToString(buf[:]); s != "" {
+			name = s
+		}
 	}
-	_, _, _ = procSetThreadDesktop.Call(hDesk)
-	return name
+	setOK, _, setErr := procSetThreadDesktop.Call(hDesk)
+	if setOK == 0 {
+		return name, false, fmt.Errorf("SetThreadDesktop(%s): %v", name, setErr)
+	}
+	return name, true, nil
 }
 
 type captureReq struct {
@@ -325,7 +356,14 @@ func (c *winCapturer) loop(ready chan struct{}) {
 }
 
 func (c *winCapturer) refreshDesktopAndDisplays() []protocol.DisplayInfo {
-	desk := SwitchToInputDesktop()
+	desk, switched, _ := SwitchToInputDesktopChecked()
+	if !switched {
+		// Release any desktop-bound GDI/DXGI handles and retry switching once
+		c.freeAll()
+		c.dxgiDispIdx = -1
+		c.hasLastFrame = false
+		desk, _, _ = SwitchToInputDesktopChecked()
+	}
 	displays := enumDisplays()
 
 	c.mu.Lock()
@@ -335,10 +373,15 @@ func (c *winCapturer) refreshDesktopAndDisplays() []protocol.DisplayInfo {
 	c.mu.Unlock()
 	c.lastDispCheck = time.Now()
 
-	if prevDesk != desk && c.dxgi != nil {
-		c.dxgi.Close()
-		c.dxgi = nil
-		c.dxgiDispIdx = -1
+	if prevDesk != desk {
+		if c.dxgi != nil {
+			c.dxgi.Close()
+			c.dxgi = nil
+			c.dxgiDispIdx = -1
+		}
+		// Refresh GDI DCs when crossing between Default and Winlogon desktops
+		c.freeDIB()
+		c.hasLastFrame = false
 	}
 	return displays
 }
@@ -352,6 +395,11 @@ func (c *winCapturer) Displays() []protocol.DisplayInfo {
 }
 
 func (c *winCapturer) DesktopStatus() string {
+	// Live lock-free query ensures transitions to/from Winlogon (lock screen / UAC) are visible
+	// immediately even while zero-copy FFmpeg owns capture or GDI hasn't polled yet.
+	if live, ok := InputDesktopNameChecked(); ok && live != "" {
+		return live
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.desktopStatus

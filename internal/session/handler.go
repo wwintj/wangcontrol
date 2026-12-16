@@ -953,9 +953,72 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 	return err
 }
 
+// isSecureDesktopStatus reports whether the host is currently displaying a Windows Secure Desktop
+// (Winlogon lock screen, Ctrl+Alt+Del, UAC consent prompt, or ScreenSaver) where DXGI/vsrc_amf
+// zero-copy capture is intentionally blocked by Windows.
+func isSecureDesktopStatus(status string) bool {
+	s := strings.TrimSpace(status)
+	if s == "" || strings.EqualFold(s, "Default") {
+		return false
+	}
+	if strings.HasPrefix(s, "Session ") || strings.EqualFold(s, "Headless") {
+		return false
+	}
+	return true
+}
+
+// resolveFallbackCaptureParams caps GDI/pipe fallback dimensions & framerate on Windows Secure
+// Desktops (Winlogon / UAC) so 4K displays (3840x2160) drop from 33MB/frame raw RGBA to 8MB/frame
+// (1920x1080 @ <=24fps, <=6000kbps) and stay responsive instead of timing out at 0fps.
+func resolveFallbackCaptureParams(
+	cfg protocol.SessionConfig,
+	displays []protocol.DisplayInfo,
+	secureDesktop bool,
+) (scale float64, fps int, bitrateKbps int) {
+	scale = cfg.Scale
+	if scale <= 0 {
+		scale = 1.0
+	}
+	fps = cfg.MaxFPS
+	if fps <= 0 {
+		fps = 30
+	}
+	if fps > 144 {
+		fps = 144
+	}
+	bitrateKbps = resolveH264Bitrate(cfg)
+	if !secureDesktop {
+		return scale, fps, bitrateKbps
+	}
+	if len(displays) > 0 {
+		idx := cfg.DisplayIndex
+		if idx < 0 || idx >= len(displays) {
+			idx = 0
+		}
+		w := displays[idx].Width
+		if w > 0 {
+			effW := float64(w) * scale
+			if effW > 1920 {
+				scale = 1920.0 / float64(w)
+				if scale < 0.35 {
+					scale = 0.35
+				}
+			}
+		}
+	}
+	if fps > 24 {
+		fps = 24
+	}
+	if bitrateKbps > 6000 {
+		bitrateKbps = 6000
+	}
+	return scale, fps, bitrateKbps
+}
+
 func (h *Handler) screenLoop() {
-	lastDisplaysCount := -1
-	lastDeskStatus := ""
+	cachedDisps := h.backend.Displays()
+	lastDisplaysCount := len(cachedDisps)
+	lastDeskStatus := h.backend.DesktopStatus()
 	lastH264Avail := false
 	lastZeroCopyAvail := false
 	if vsBE, ok := h.backend.(VideoStreamBackend); ok {
@@ -963,8 +1026,10 @@ func (h *Handler) screenLoop() {
 		lastH264Avail = initCaps.H264OK
 		lastZeroCopyAvail = initCaps.ZeroCopy
 	}
-	lastStatusPoll := time.Time{}
+	lastStatusPoll := time.Now()
 	zeroCopyBackoffUntil := time.Time{}
+	h264PipeBackoffUntil := time.Time{}
+	wasPaused := false
 
 	for {
 		select {
@@ -978,6 +1043,7 @@ func (h *Handler) screenLoop() {
 		h.cfgMu.RUnlock()
 
 		if cfg.PauseVideo {
+			wasPaused = true
 			h.closeH264()
 			select {
 			case <-h.done:
@@ -989,10 +1055,26 @@ func (h *Handler) screenLoop() {
 			}
 		}
 
-		// Ultra-Low-Latency Path: Continuous GPU Zero-Copy Push Stream (Windows ddagrab -> NVENC/AMF/QSV)
+		if wasPaused {
+			wasPaused = false
+			cachedDisps = h.backend.Displays()
+			curStatus := h.backend.DesktopStatus()
+			lastStatusPoll = time.Now()
+			zeroCopyBackoffUntil = time.Time{}
+			h264PipeBackoffUntil = time.Time{}
+			if len(cachedDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
+				lastDisplaysCount = len(cachedDisps)
+				lastDeskStatus = curStatus
+				h.sendHostInfo()
+			}
+		}
+
+		// Ultra-Low-Latency Path: Continuous GPU Zero-Copy Push Stream (Windows ddagrab/vsrc_amf -> NVENC/AMF/QSV)
 		// Runs at full 60~144fps monitor refresh rate with 0% CPU pixel copies; automatically falls back
-		// to GDI/pipe path on Winlogon (UAC / Lock screen) or unsupported virtual adapters!
-		if (cfg.PreferH264 || cfg.PreferHEVC) && time.Now().After(zeroCopyBackoffUntil) {
+		// to GDI/pipe path on Winlogon (UAC / Lock screen) and NEVER kills the working fallback encoder
+		// every 2s while Windows remains on a Secure Desktop!
+		inSecureDesk := isSecureDesktopStatus(lastDeskStatus)
+		if !inSecureDesk && (cfg.PreferH264 || cfg.PreferHEVC) && time.Now().After(zeroCopyBackoffUntil) {
 			if vsBE, ok := h.backend.(VideoStreamBackend); ok {
 				caps := vsBE.ProbeVideo()
 				if caps.ZeroCopy {
@@ -1007,21 +1089,26 @@ func (h *Handler) screenLoop() {
 						// Clean restart triggered by preset/codec/display/keyframe change
 						continue
 					}
-					// UAC/Lock screen/display change: log, refresh host info & seamlessly fall back to GDI for 2s
+					// UAC/Lock screen/display change: refresh live desktop status ONCE and fall back cleanly
 					log.Printf("[session] zero-copy video stream ended (%v); falling back temporarily", err)
 					zeroCopyBackoffUntil = time.Now().Add(2 * time.Second)
-					h.sendHostInfo()
+					cachedDisps = h.backend.Displays()
+					curStatus := h.backend.DesktopStatus()
+					lastStatusPoll = time.Now()
+					if len(cachedDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
+						lastDisplaysCount = len(cachedDisps)
+						lastDeskStatus = curStatus
+						h.sendHostInfo()
+					}
+					// Force an immediate keyframe on the fallback stream so a static lock screen renders right away
+					h.forceKey.Store(true)
+					h.backend.ResetDiffer()
+					inSecureDesk = isSecureDesktopStatus(lastDeskStatus)
 				}
 			}
 		}
 
-		fps := cfg.MaxFPS
-		if fps <= 0 {
-			fps = 30
-		}
-		if fps > 144 {
-			fps = 144
-		}
+		fbScale, fps, fbBitrate := resolveFallbackCaptureParams(cfg, cachedDisps, inSecureDesk)
 		interval := time.Second / time.Duration(fps)
 
 		maxInFlight := h.adaptiveMaxInFlight()
@@ -1042,14 +1129,16 @@ func (h *Handler) screenLoop() {
 		force := h.forceKey.Swap(false)
 
 		useH264 := false
-		if cfg.PreferH264 {
+		if cfg.PreferH264 && time.Now().After(h264PipeBackoffUntil) {
 			if h264BE, ok := h.backend.(H264EncoderBackend); ok {
 				if ready, _ := h264BE.ProbeH264(); ready {
-					bitrate := resolveH264Bitrate(cfg)
 					h.workerH264Active.Store(true)
-					pkt, err := h264BE.CaptureH264(h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, force)
+					pkt, err := h264BE.CaptureH264(h.h264SessionID, cfg.DisplayIndex, fbScale, fps, fbBitrate, force)
 					if err != nil {
+						log.Printf("[session] fallback H.264 pipe failed (%v); falling back to JPEG for 4s", err)
 						h.closeH264()
+						h264PipeBackoffUntil = time.Now().Add(4 * time.Second)
+						force = true
 					} else {
 						useH264 = true
 						if pkt != nil && len(pkt.Data) > 0 {
@@ -1067,8 +1156,14 @@ func (h *Handler) screenLoop() {
 				}
 			} else if rawCap, hasRaw := h.backend.(RawCapturer); hasRaw {
 				if h264Ready, _ := encoder.ProbeH264(); h264Ready {
-					if err := h.pushH264Frame(rawCap, cfg, force); err != nil {
+					fbCfg := cfg
+					fbCfg.Scale = fbScale
+					fbCfg.MaxFPS = fps
+					fbCfg.BitrateKbps = fbBitrate
+					if err := h.pushH264Frame(rawCap, fbCfg, force); err != nil {
 						h.closeH264()
+						h264PipeBackoffUntil = time.Now().Add(4 * time.Second)
+						force = true
 					} else {
 						useH264 = true
 					}
@@ -1079,7 +1174,7 @@ func (h *Handler) screenLoop() {
 		if !useH264 {
 			h.closeH264()
 			var pkt *protocol.FramePacket
-			pkt, capErr = h.backend.CaptureFrame(cfg.DisplayIndex, cfg.Quality, cfg.Scale, force)
+			pkt, capErr = h.backend.CaptureFrame(cfg.DisplayIndex, cfg.Quality, fbScale, force)
 			if capErr == nil && pkt != nil {
 				encoded := protocol.EncodeFrame(pkt)
 				if err := h.sendEncryptedRaw(encoded); err != nil {
@@ -1092,12 +1187,17 @@ func (h *Handler) screenLoop() {
 			}
 		}
 
-		// Poll monitor/Winlogon desktop status and newly-ready GPU capabilities every 1.5s
-		// so a post-upgrade reconnect never stays stuck in CPU JPEG after the Session 1 worker finishes booting!
-		if capErr != nil || time.Since(lastStatusPoll) >= 1500*time.Millisecond {
+		// Poll monitor/Winlogon desktop status (600ms while locked for instant unlock detection, 1.5s otherwise)
+		// and newly-ready GPU capabilities so a post-upgrade reconnect never stays stuck in CPU JPEG!
+		statusPollInterval := 1500 * time.Millisecond
+		if inSecureDesk {
+			statusPollInterval = 600 * time.Millisecond
+		}
+		if capErr != nil || time.Since(lastStatusPoll) >= statusPollInterval {
 			lastStatusPoll = time.Now()
 			curDisps := h.backend.Displays()
 			curStatus := h.backend.DesktopStatus()
+			cachedDisps = curDisps
 			capsChanged := false
 			if vsBE, ok := h.backend.(VideoStreamBackend); ok && (!lastH264Avail || !lastZeroCopyAvail) {
 				curCaps := vsBE.ProbeVideo()
@@ -1106,6 +1206,14 @@ func (h *Handler) screenLoop() {
 					lastZeroCopyAvail = curCaps.ZeroCopy
 					capsChanged = true
 				}
+			}
+			wasSecure := isSecureDesktopStatus(lastDeskStatus)
+			nowSecure := isSecureDesktopStatus(curStatus)
+			if wasSecure && !nowSecure {
+				// Unlocked back to Default desktop: resume full-resolution GPU zero-copy immediately!
+				zeroCopyBackoffUntil = time.Time{}
+				h264PipeBackoffUntil = time.Time{}
+				h.forceKey.Store(true)
 			}
 			if capsChanged || len(curDisps) != lastDisplaysCount || curStatus != lastDeskStatus {
 				lastDisplaysCount = len(curDisps)

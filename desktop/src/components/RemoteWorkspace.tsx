@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -752,8 +752,12 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const lastVideoDrawTsRef = useRef(0);
   const lastVideoDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const lastStreamCfgRef = useRef<Parameters<WangControlSession['sendConfig']>[0] | null>(null);
+  const lastSentStreamCfgKeyRef = useRef('');
+  const lastSentVideoCfgKeyRef = useRef('');
   const sessionRef = useRef<WangControlSession | null>(null);
   const frameCounterRef = useRef(0);
+  const fpsWindowStartRef = useRef<number | null>(null);
+  const fpsResumedAtRef = useRef(0);
   const lastMoveTsRef = useRef(0);
 
   const termDataListenersRef = useRef<Set<(id: string, b64: string) => void>>(new Set());
@@ -900,6 +904,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       } else {
         for (const { bmp } of bitmaps) bmp.close();
       }
+      if (fpsWindowStartRef.current === null) {
+        fpsWindowStartRef.current = performance.now();
+      }
       frameCounterRef.current += 1;
     }).catch(() => {});
   }, []);
@@ -938,6 +945,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               canvasCtxRef.current = ctx;
               ctx.drawImage(videoFrame, 0, 0, w, h);
               lastVideoDrawTsRef.current = now;
+              if (fpsWindowStartRef.current === null) {
+                fpsWindowStartRef.current = now;
+              }
               frameCounterRef.current += 1;
             }
           } finally {
@@ -1016,13 +1026,37 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   }, []);
 
   useEffect(() => {
-    let lastTs = performance.now();
+    frameCounterRef.current = 0;
+    fpsWindowStartRef.current = null;
+    if (visible && tab.activeView === 'desktop' && status === 'connected') {
+      fpsResumedAtRef.current = performance.now();
+    } else {
+      fpsResumedAtRef.current = 0;
+    }
+  }, [visible, tab.activeView, status]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
+      if (!visibleRef.current || activeViewRef.current !== 'desktop') {
+        frameCounterRef.current = 0;
+        fpsWindowStartRef.current = null;
+        return;
+      }
       const now = performance.now();
-      const elapsedSec = Math.max(0.25, (now - lastTs) / 1000);
-      lastTs = now;
       const count = frameCounterRef.current;
+      const winStart = fpsWindowStartRef.current;
+      if (winStart === null) {
+        if (fpsResumedAtRef.current === 0 || now - fpsResumedAtRef.current >= 1200) {
+          setFpsCount(0);
+        }
+        return;
+      }
+      const elapsedSec = (now - winStart) / 1000;
+      if (elapsedSec < 0.35) {
+        return;
+      }
       frameCounterRef.current = 0;
+      fpsWindowStartRef.current = now;
       setFpsCount(Math.round(count / elapsedSec));
     }, 1000);
     return () => clearInterval(timer);
@@ -1366,6 +1400,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       pendingControlRef.current.clear();
       pendingDropFileRef.current.clear();
       remoteDesktopDirRef.current = '';
+      lastSentStreamCfgKeyRef.current = '';
+      lastSentVideoCfgKeyRef.current = '';
       sess.disconnect();
       sessionRef.current = null;
       setActiveSession(null);
@@ -1931,11 +1967,22 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     applyLanHighRefreshPolicy(hostInfo, displayIdx, true);
   }, [status, transport, hostInfo, displayIdx, clientHEVCSupported, applyLanHighRefreshPolicy]);
 
-  // Sync streaming config whenever view, visibility, preset, codec, or display changes.
+  // Stable value signature of displays so unrelated MsgHostInfo updates (e.g. desktop_status, DPI scale)
+  // never trigger spurious WebCodecs decoder resets or FFmpeg restarts!
+  const displaysSignature = useMemo(() => {
+    const list = hostInfo?.displays || [];
+    return list.map((d) => `${d.index}:${d.width}x${d.height}@${d.refresh_rate || 0}`).join('|');
+  }, [hostInfo?.displays]);
+
+  // Sync streaming config whenever view, visibility, preset, codec, or display geometry actually changes.
   // Wait for initial hostInfo so the very first encoder launch uses the exact codec & refresh tier
   // (e.g. LAN 4K@144Hz -> gaming-120 + H.265 on Frame #1 with zero double-ffmpeg restart).
   useEffect(() => {
-    if (status !== 'connected' || !sessionRef.current || !hostInfo) return;
+    if (status !== 'connected' || !sessionRef.current || !hostInfo) {
+      lastSentStreamCfgKeyRef.current = '';
+      lastSentVideoCfgKeyRef.current = '';
+      return;
+    }
     const p = PRESETS[preset];
     const shouldPause = isHeadlessHost || !visible || tab.activeView !== 'desktop';
     const canH264 = Boolean(hostInfo?.h264_available) && WebCodecsH264Decoder.isSupported();
@@ -1948,8 +1995,6 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (p.maxWidth > 0 && dispW > p.maxWidth) {
       effectiveScale = Math.max(0.45, Math.min(1.0, p.maxWidth / dispW));
     }
-    // Reset decoder cleanly on preset/display/codec transitions so software-fallback or stale refs never linger.
-    h264DecoderRef.current?.reset();
     const effectiveAudio =
       !isHeadlessHost && visible && audioEnabledRef.current && Boolean(hostInfo?.audio_available);
     const cfgPayload = {
@@ -1966,8 +2011,20 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       prefer_audio_aac: clientAACSupportedRef.current && Boolean(hostInfo?.audio_aac),
       mute_remote_audio: effectiveAudio && muteRemoteAudioRef.current && Boolean(hostInfo?.audio_mute_remote),
     };
+    const videoCfgKey = `${cfgPayload.display_index}|${cfgPayload.quality}|${cfgPayload.max_fps}|${cfgPayload.scale.toFixed(4)}|${cfgPayload.pause_video ? 1 : 0}|${cfgPayload.prefer_h264 ? 1 : 0}|${cfgPayload.prefer_hevc ? 1 : 0}|${cfgPayload.bitrate_kbps}`;
+    const fullCfgKey = `${videoCfgKey}|${cfgPayload.audio_enabled ? 1 : 0}|${cfgPayload.prefer_audio_aac ? 1 : 0}|${cfgPayload.mute_remote_audio ? 1 : 0}`;
+    if (fullCfgKey === lastSentStreamCfgKeyRef.current) {
+      return;
+    }
+    const videoChanged = videoCfgKey !== lastSentVideoCfgKeyRef.current;
+    lastSentStreamCfgKeyRef.current = fullCfgKey;
+    lastSentVideoCfgKeyRef.current = videoCfgKey;
+    if (videoChanged) {
+      // Reset decoder cleanly ONLY when actual video stream params change (never on benign MsgHostInfo ticks!)
+      h264DecoderRef.current?.reset();
+      setAbrState(null);
+    }
     lastStreamCfgRef.current = cfgPayload;
-    setAbrState(null);
     sessionRef.current.sendConfig(cfgPayload);
   }, [
     status,
@@ -1983,7 +2040,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     hostInfo?.audio_available,
     hostInfo?.audio_aac,
     hostInfo?.audio_mute_remote,
-    hostInfo?.displays,
+    displaysSignature,
   ]);
 
   // Probe WebCodecs AAC-LC support once and manage RemoteAudioPlayer lifecycle cleanly

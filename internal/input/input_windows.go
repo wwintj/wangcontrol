@@ -4,9 +4,12 @@ package input
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -109,6 +112,8 @@ func (w *winInjector) loop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
+	var lastSwitchWarnAt time.Time
+
 	for {
 		select {
 		case <-w.closeCh:
@@ -116,13 +121,34 @@ func (w *winInjector) loop() {
 			return
 		case cmd := <-w.cmdCh:
 			// Switch thread desktop so input works on UAC prompts & Winlogon lock screen!
-			capture.SwitchToInputDesktop()
-			err := w.execOnThread(cmd.ev, cmd.disp)
+			desk, switched, switchErr := capture.SwitchToInputDesktopChecked()
+			var err error
+			if switched {
+				err = w.execOnThread(cmd.ev, cmd.disp)
+			} else {
+				if time.Since(lastSwitchWarnAt) >= 5*time.Second {
+					lastSwitchWarnAt = time.Now()
+					log.Printf("[input] SetThreadDesktop(%s) failed on injector thread (%v); falling back to clean OS thread", desk, switchErr)
+				}
+				err = w.execOnFreshInputDesktopThread(cmd.ev, cmd.disp)
+			}
 			if cmd.respCh != nil {
 				cmd.respCh <- err
 			}
 		}
 	}
+}
+
+// execOnFreshInputDesktopThread runs one input event on a brand-new OS thread with zero windows or hooks,
+// guaranteeing SetThreadDesktop(Winlogon) cannot fail with ERROR_BUSY on UAC or Lock Screen!
+func (w *winInjector) execOnFreshInputDesktopThread(ev protocol.InputEvent, disp protocol.DisplayInfo) error {
+	done := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread() // intentionally not unlocked so Go discards the mutated OS thread on exit
+		_, _, _ = capture.SwitchToInputDesktopChecked()
+		done <- w.execOnThread(ev, disp)
+	}()
+	return <-done
 }
 
 func (w *winInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo) error {
@@ -260,6 +286,9 @@ func (w *winInjector) moveMouse(nx, ny float64, disp protocol.DisplayInfo) {
 	vw := int(int32(getMetric(smCXVirtualScreen)))
 	vh := int(int32(getMetric(smCYVirtualScreen)))
 	if vw <= 1 || vh <= 1 {
+		vx, vy, vw, vh = disp.X, disp.Y, disp.Width, disp.Height
+	}
+	if vw <= 1 || vh <= 1 {
 		return
 	}
 
@@ -275,6 +304,16 @@ func getMetric(idx uintptr) uintptr {
 	return r
 }
 
+var lastSendInputWarnMs atomic.Int64
+
+func warnSendInputFailed(kind string, callErr error) {
+	nowMs := time.Now().UnixMilli()
+	prev := lastSendInputWarnMs.Load()
+	if nowMs-prev >= 5000 && lastSendInputWarnMs.CompareAndSwap(prev, nowMs) {
+		log.Printf("[input] SendInput(%s) inserted 0 events (desktop=%s, err=%v)", kind, capture.InputDesktopName(), callErr)
+	}
+}
+
 func sendMouseInput(dx, dy int32, data, flags uint32) {
 	in := inputUnionMouse{
 		Type: inputMouse,
@@ -285,7 +324,10 @@ func sendMouseInput(dx, dy int32, data, flags uint32) {
 			DwFlags:   flags,
 		},
 	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	r, _, callErr := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if r == 0 {
+		warnSendInputFailed("mouse", callErr)
+	}
 }
 
 func sendKeyInput(vk uint16, extended bool, keyUp bool) {
@@ -305,7 +347,10 @@ func sendKeyInput(vk uint16, extended bool, keyUp bool) {
 			DwFlags: flags,
 		},
 	}
-	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	r, _, callErr := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	if r == 0 {
+		warnSendInputFailed("key", callErr)
+	}
 }
 
 func sendUnicodeText(text string) {
@@ -326,11 +371,14 @@ func sendUnicodeText(text string) {
 			},
 		)
 	}
-	_, _, _ = procSendInput.Call(
+	r, _, callErr := procSendInput.Call(
 		uintptr(len(inputs)),
 		uintptr(unsafe.Pointer(&inputs[0])),
 		unsafe.Sizeof(inputs[0]),
 	)
+	if r == 0 {
+		warnSendInputFailed("unicode", callErr)
+	}
 }
 
 func isExtendedVK(vk uint16) bool {
