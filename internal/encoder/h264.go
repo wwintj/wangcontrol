@@ -29,6 +29,9 @@ var (
 	amfCaptureProbed  bool
 	cachedX11Grab     bool
 	x11GrabProbed     bool
+	cachedVAAPIRC     = map[string]string{}
+	cachedVAAPIScale  bool
+	vaapiScaleProbed  bool
 )
 
 // tailBuffer keeps the last N bytes written to it (thread-safe) for capturing FFmpeg stderr diagnostics.
@@ -164,6 +167,9 @@ func ResetProbeCache() {
 	ddaGrabProbed = false
 	amfCaptureProbed = false
 	x11GrabProbed = false
+	cachedVAAPIRC = map[string]string{}
+	vaapiScaleProbed = false
+	cachedVAAPIScale = false
 	probeMu.Unlock()
 }
 
@@ -457,7 +463,9 @@ func encoderExtraArgs(enc string) []string {
 			"-aud", "1",
 		}
 	case "h264_vaapi", "hevc_vaapi":
-		return []string{"-rc_mode", "CBR", "-aud", "1"}
+		// Prefer VBR over CBR so Intel iHD/AMD VAAPI never wastes WAN bandwidth padding
+		// static desktops with constant CBR filler packets (which causes multi-second bufferbloat!).
+		return []string{"-rc_mode", "VBR", "-aud", "1"}
 	case "h264_mf", "hevc_mf":
 		return []string{"-rate_control", "cbr", "-scenario", "display_remoting"}
 	default:
@@ -465,39 +473,134 @@ func encoderExtraArgs(enc string) []string {
 	}
 }
 
+func vaapiQPForBitrate(bitrateKbps int) int {
+	switch {
+	case bitrateKbps >= 10000:
+		return 20
+	case bitrateKbps >= 4500:
+		return 23
+	case bitrateKbps >= 2000:
+		return 26
+	default:
+		return 29
+	}
+}
+
+func vaapiRCArgs(rcMode string, bitrateKbps int) []string {
+	switch strings.ToUpper(strings.TrimSpace(rcMode)) {
+	case "CQP":
+		return []string{"-rc_mode", "CQP", "-qp", strconv.Itoa(vaapiQPForBitrate(bitrateKbps)), "-aud", "1"}
+	case "CBR":
+		return []string{"-rc_mode", "CBR", "-aud", "1"}
+	default:
+		return []string{"-rc_mode", "VBR", "-aud", "1"}
+	}
+}
+
+func getVAAPIRCMode(enc string) string {
+	probeMu.Lock()
+	mode := cachedVAAPIRC[enc]
+	probeMu.Unlock()
+	if mode == "" {
+		return "VBR"
+	}
+	return mode
+}
+
+// ProbeVAAPIScale reports whether FFmpeg's GPU hardware VPP filter (`scale_vaapi`) can convert
+// x11grab BGR0 frames directly to NV12 inside GPU VRAM, eliminating CPU color-conversion bottlenecks
+// on low-power Linux hosts (e.g. Intel Celeron 3867U HD 610: 37fps CPU nv12 -> locked 60fps GPU VPP!).
+func ProbeVAAPIScale() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	ok, enc := ProbeH264()
+	if !ok || (enc != "h264_vaapi" && enc != "hevc_vaapi") {
+		return false
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if vaapiScaleProbed {
+		return cachedVAAPIScale
+	}
+	vaapiScaleProbed = true
+	if cachedFFmpeg == "" {
+		return false
+	}
+	if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
+		return false
+	}
+	rcMode := cachedVAAPIRC[enc]
+	if rcMode == "" {
+		rcMode = "VBR"
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-vaapi_device", "/dev/dri/renderD128",
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
+		"-frames:v", "1",
+		"-vf", "format=bgr0,hwupload,scale_vaapi=w=640:h=360:format=nv12",
+		"-c:v", enc,
+		"-bf", "0",
+	}
+	if !strings.EqualFold(rcMode, "CQP") {
+		args = append(args, "-b:v", "2000k", "-maxrate", "2666k", "-bufsize", "1000k")
+	}
+	args = append(args, vaapiRCArgs(rcMode, 2000)...)
+	args = append(args, "-f", "null", "-")
+	cmd := exec.Command(cachedFFmpeg, args...)
+	hideConsoleWindow(cmd)
+	cachedVAAPIScale = cmd.Run() == nil
+	return cachedVAAPIScale
+}
+
 func testEncoder(ffmpegPath, enc string) bool {
-	var args []string
 	if enc == "h264_vaapi" || enc == "hevc_vaapi" {
 		if _, err := os.Stat("/dev/dri/renderD128"); err != nil {
 			return false
 		}
-		args = []string{
-			"-hide_banner", "-loglevel", "error",
-			"-vaapi_device", "/dev/dri/renderD128",
-			"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
-			"-frames:v", "1",
-			"-vf", "format=nv12,hwupload",
-			"-c:v", enc,
-			"-b:v", "2000k",
-			"-bf", "0",
+		// Probe VBR first (best WAN efficiency & ABR support), then CQP (supports default Ubuntu
+		// free intel-media-va-driver / EncSliceLP without HuC!), then CBR as final fallback.
+		for _, mode := range []string{"VBR", "CQP", "CBR"} {
+			args := []string{
+				"-hide_banner", "-loglevel", "error",
+				"-vaapi_device", "/dev/dri/renderD128",
+				"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
+				"-frames:v", "1",
+				"-vf", "format=nv12,hwupload",
+				"-c:v", enc,
+				"-bf", "0",
+			}
+			if mode != "CQP" {
+				args = append(args, "-b:v", "2000k", "-maxrate", "2666k", "-bufsize", "1000k")
+			}
+			args = append(args, vaapiRCArgs(mode, 2000)...)
+			args = append(args, "-f", "null", "-")
+			cmd := exec.Command(ffmpegPath, args...)
+			hideConsoleWindow(cmd)
+			if cmd.Run() == nil {
+				cachedVAAPIRC[enc] = mode
+				return true
+			}
 		}
-	} else {
-		pixFmt := "yuv420p"
-		if enc == "h264_amf" || enc == "hevc_amf" {
-			pixFmt = "nv12"
-		}
-		// 640x360 + explicit bitrate satisfies hardware minimum dimensions & vbr_latency RC constraints (e.g. RDNA4 hevc_amf)
-		args = []string{
-			"-hide_banner", "-loglevel", "error",
-			"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
-			"-frames:v", "1",
-			"-pix_fmt", pixFmt,
-			"-c:v", enc,
-			"-b:v", "2000k",
-		}
-		if enc != "hevc_amf" {
-			args = append(args, "-bf", "0")
-		}
+		return false
+	}
+
+	pixFmt := "yuv420p"
+	if enc == "h264_amf" || enc == "hevc_amf" {
+		pixFmt = "nv12"
+	}
+	// 640x360 + explicit bitrate satisfies hardware minimum dimensions & vbr_latency RC constraints (e.g. RDNA4 hevc_amf)
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=640x360:d=0.05:r=20",
+		"-frames:v", "1",
+		"-pix_fmt", pixFmt,
+		"-c:v", enc,
+		"-b:v", "2000k",
+	}
+	if enc != "hevc_amf" {
+		args = append(args, "-bf", "0")
 	}
 	args = append(args, encoderExtraArgs(enc)...)
 	args = append(args, "-f", "null", "-")
@@ -579,10 +682,18 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		"-c:v", enc,
 		"-g", strconv.Itoa(fps*2),
 		"-bf", "0",
-		"-b:v", fmt.Sprintf("%dk", bitrateKbps),
-		"-maxrate", fmt.Sprintf("%dk", bitrateKbps*4/3),
-		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
+	vaapiMode := ""
+	if enc == "h264_vaapi" {
+		vaapiMode = getVAAPIRCMode(enc)
+	}
+	if !strings.EqualFold(vaapiMode, "CQP") {
+		args = append(args,
+			"-b:v", fmt.Sprintf("%dk", bitrateKbps),
+			"-maxrate", fmt.Sprintf("%dk", bitrateKbps*4/3),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+		)
+	}
 	if enc == "h264_nvenc" || enc == "h264_amf" {
 		args = append(args, "-level:v", SelectH264Level(width, height, fps))
 	}
@@ -594,7 +705,11 @@ func NewH264Stream(width, height, fps, bitrateKbps int) (*H264Stream, error) {
 		args = append(args, "-header_spacing", strconv.Itoa(hdrSpacing), "-force_key_frames", "expr:gte(t,n_forced*2+2)")
 	}
 
-	args = append(args, encoderExtraArgs(enc)...)
+	if enc == "h264_vaapi" {
+		args = append(args, vaapiRCArgs(vaapiMode, bitrateKbps)...)
+	} else {
+		args = append(args, encoderExtraArgs(enc)...)
+	}
 	args = append(args, "-flush_packets", "1", "-f", "h264", "pipe:1")
 
 	cmd := exec.Command(cachedFFmpeg, args...)

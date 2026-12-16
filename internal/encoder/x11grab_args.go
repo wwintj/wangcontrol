@@ -21,7 +21,9 @@ type DirectX11Options struct {
 	FPS              int
 	BitrateKbps      int
 	PreferHEVC       bool
-	CPUCount         int // Optional host logical CPU count (0 = unconstrained) for software libx264 pacing on small VMs
+	CPUCount         int    // Optional host logical CPU count (0 = unconstrained) for software libx264 pacing on small VMs
+	VAAPIRCMode      string // Verified VAAPI rate control mode ("VBR", "CQP", "CBR"); empty defaults to "VBR"
+	UseVAAPIScale    bool   // Offload BGR0 -> NV12 color conversion & scaling to GPU scale_vaapi VPP hardware
 }
 
 type x11GrabSpec struct {
@@ -120,7 +122,13 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 
 	switch enc {
 	case "h264_vaapi", "hevc_vaapi":
-		if needScale {
+		if opts.UseVAAPIScale {
+			if needScale {
+				args = append(args, "-vf", fmt.Sprintf("format=bgr0,hwupload,scale_vaapi=w=%d:h=%d:format=nv12", outW, outH))
+			} else {
+				args = append(args, "-vf", "format=bgr0,hwupload,scale_vaapi=format=nv12")
+			}
+		} else if needScale {
 			args = append(args, "-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=nv12,hwupload", outW, outH))
 		} else {
 			args = append(args, "-vf", "format=nv12,hwupload")
@@ -140,6 +148,8 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 		}
 	}
 
+	isVAAPI := enc == "h264_vaapi" || enc == "hevc_vaapi"
+	vaapiCQP := isVAAPI && strings.EqualFold(strings.TrimSpace(opts.VAAPIRCMode), "CQP")
 	args = append(args,
 		"-c:v", enc,
 		"-colorspace", "bt709",
@@ -147,17 +157,25 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 		"-color_trc", "bt709",
 		"-g", strconv.Itoa(fps*2),
 		"-bf", "0",
-		"-b:v", fmt.Sprintf("%dk", bitrate),
-		"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
-		"-bufsize", fmt.Sprintf("%dk", bufSize),
 	)
+	if !vaapiCQP {
+		args = append(args,
+			"-b:v", fmt.Sprintf("%dk", bitrate),
+			"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+		)
+	}
 	if enc == "h264_nvenc" {
 		args = append(args, "-level:v", "5.2")
 	}
 	if enc == "libx264" {
 		args = append(args, "-threads", "0")
 	}
-	args = append(args, encoderExtraArgs(enc)...)
+	if isVAAPI {
+		args = append(args, vaapiRCArgs(opts.VAAPIRCMode, bitrate)...)
+	} else {
+		args = append(args, encoderExtraArgs(enc)...)
+	}
 	outFmt := "h264"
 	if useHEVC {
 		outFmt = "hevc"

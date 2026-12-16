@@ -63,6 +63,14 @@ func NewDirectX11Stream(opts DirectX11Options) (*DirectX11Stream, error) {
 	if opts.CPUCount <= 0 {
 		opts.CPUCount = runtime.NumCPU()
 	}
+	if enc == "h264_vaapi" || enc == "hevc_vaapi" {
+		if opts.VAAPIRCMode == "" {
+			opts.VAAPIRCMode = getVAAPIRCMode(enc)
+		}
+		if !opts.UseVAAPIScale {
+			opts.UseVAAPIScale = ProbeVAAPIScale()
+		}
+	}
 	spec, err := buildX11GrabArgs(opts, enc, useHEVC)
 	if err != nil {
 		return nil, err

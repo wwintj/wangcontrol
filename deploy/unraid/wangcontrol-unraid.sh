@@ -233,7 +233,8 @@ chmod 755 "${RUN_BIN}"
 cp -f "\${FLASH_DIR}/rc.wangcontrol-agent" "${RC_LINK}"
 chmod 755 "${RC_LINK}"
 if [[ -f "\${FLASH_DIR}/wangcontrol-unraid.sh" ]]; then
-  ln -sf "\${FLASH_DIR}/wangcontrol-unraid.sh" "${CTL_BIN}"
+  cp -f "\${FLASH_DIR}/wangcontrol-unraid.sh" "${CTL_BIN}"
+  chmod 755 "${CTL_BIN}"
 fi
 "${RC_LINK}" start
 EOF
@@ -252,8 +253,9 @@ register_go_boot_hook() {
   ' "$GO_FILE" > "$tmp"
   cat >> "$tmp" <<EOF
 # >>> WANG Control Unraid >>>
-if [ -x ${FLASH_DIR}/boot-start.sh ]; then
-  ${FLASH_DIR}/boot-start.sh &
+# Note: Unraid mounts /boot (FAT32 USB flash) with noexec; check -f and invoke via bash!
+if [ -f ${FLASH_DIR}/boot-start.sh ]; then
+  bash ${FLASH_DIR}/boot-start.sh &
 fi
 # <<< WANG Control Unraid <<<
 EOF
@@ -280,8 +282,8 @@ persist_self_ctl() {
     if [[ "$self_real" != "$dst_real" ]]; then
       cp -f "$self_src" "${FLASH_DIR}/wangcontrol-unraid.sh"
     fi
-    chmod 755 "${FLASH_DIR}/wangcontrol-unraid.sh"
-    ln -sf "${FLASH_DIR}/wangcontrol-unraid.sh" "$CTL_BIN"
+    cp -f "${FLASH_DIR}/wangcontrol-unraid.sh" "$CTL_BIN"
+    chmod 755 "$CTL_BIN"
   fi
 }
 

@@ -353,7 +353,7 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 		t.Fatalf("unexpected scaled args: %s", scaledStr)
 	}
 
-	// 3. Hardware VAAPI H.264 uses vaapi_device + format=nv12,hwupload
+	// 3. Hardware VAAPI H.264 uses vaapi_device + VBR by default, GPU scale_vaapi when enabled, and CQP fallback
 	vaapi, err := buildX11GrabArgs(DirectX11Options{
 		Display:     ":0",
 		SrcWidth:    2560,
@@ -366,8 +366,47 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 	}
 	vaapiStr := join(vaapi.Args)
 	if !strings.Contains(vaapiStr, "-vaapi_device /dev/dri/renderD128") ||
-		!strings.Contains(vaapiStr, "-vf format=nv12,hwupload") {
+		!strings.Contains(vaapiStr, "-vf format=nv12,hwupload") ||
+		!strings.Contains(vaapiStr, "-rc_mode VBR") {
 		t.Fatalf("unexpected vaapi args: %s", vaapiStr)
+	}
+
+	vaapiGPU, err := buildX11GrabArgs(DirectX11Options{
+		Display:       ":0",
+		SrcWidth:      1920,
+		SrcHeight:     1080,
+		FPS:           60,
+		BitrateKbps:   5000,
+		VAAPIRCMode:   "VBR",
+		UseVAAPIScale: true,
+	}, "h264_vaapi", false)
+	if err != nil {
+		t.Fatalf("buildX11GrabArgs vaapi GPU scale failed: %v", err)
+	}
+	if !strings.Contains(join(vaapiGPU.Args), "-vf format=bgr0,hwupload,scale_vaapi=format=nv12") ||
+		!strings.Contains(join(vaapiGPU.Args), "-rc_mode VBR") {
+		t.Fatalf("unexpected vaapi GPU scale args: %s", join(vaapiGPU.Args))
+	}
+
+	vaapiCQP, err := buildX11GrabArgs(DirectX11Options{
+		Display:       ":0",
+		SrcWidth:      2560,
+		SrcHeight:     1440,
+		DstWidth:      1920,
+		DstHeight:     1080,
+		FPS:           60,
+		BitrateKbps:   5000,
+		VAAPIRCMode:   "CQP",
+		UseVAAPIScale: true,
+	}, "h264_vaapi", false)
+	if err != nil {
+		t.Fatalf("buildX11GrabArgs vaapi CQP failed: %v", err)
+	}
+	vaapiCQPStr := join(vaapiCQP.Args)
+	if !strings.Contains(vaapiCQPStr, "-vf format=bgr0,hwupload,scale_vaapi=w=1920:h=1080:format=nv12") ||
+		!strings.Contains(vaapiCQPStr, "-rc_mode CQP -qp 23") ||
+		strings.Contains(vaapiCQPStr, "-b:v") {
+		t.Fatalf("unexpected vaapi CQP args: %s", vaapiCQPStr)
 	}
 
 	// 4. Hardware HEVC NVENC keeps 4K@120fps (not clamped by H.264 Level 5.2)

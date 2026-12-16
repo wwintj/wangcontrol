@@ -217,6 +217,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		// so we NEVER wear out the user's Unraid USB boot stick!
 		_ = os.MkdirAll("/var/run/wangcontrol", 0755)
 		trafficLedgerPath = "/var/run/wangcontrol/traffic.json"
+		healUnraidBootHook()
 	}
 	hoststats.InitTrafficTracker(ctx, trafficLedgerPath)
 
@@ -277,6 +278,35 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	<-ctx.Done()
 	return nil
+}
+
+// healUnraidBootHook repairs legacy /boot/config/go hooks that checked [ -x /boot/.../boot-start.sh ].
+// Unraid mounts /boot (FAT32 USB flash) with noexec, so -x is always false after reboot; switching
+// to [ -f ... ] + bash invocation ensures wangcontrol-agent always auto-starts on every reboot.
+func healUnraidBootHook() {
+	const goPath = "/boot/config/go"
+	raw, err := os.ReadFile(goPath)
+	if err != nil {
+		return
+	}
+	orig := string(raw)
+	const oldCond = "if [ -x /boot/config/plugins/wangcontrol/boot-start.sh ]; then"
+	const newCond = "if [ -f /boot/config/plugins/wangcontrol/boot-start.sh ]; then"
+	const oldExec = "  /boot/config/plugins/wangcontrol/boot-start.sh &"
+	const newExec = "  bash /boot/config/plugins/wangcontrol/boot-start.sh &"
+	if !strings.Contains(orig, oldCond) && !strings.Contains(orig, oldExec) {
+		return
+	}
+	updated := strings.ReplaceAll(orig, oldCond, newCond)
+	updated = strings.ReplaceAll(updated, oldExec, newExec)
+	if updated == orig {
+		return
+	}
+	if err := os.WriteFile(goPath, []byte(updated), 0644); err != nil {
+		log.Printf("[agent] failed to auto-heal %s boot hook: %v", goPath, err)
+		return
+	}
+	log.Printf("[agent] auto-healed Unraid %s boot hook (FAT32 noexec safe)", goPath)
 }
 
 // openLinuxDirectFirewallPort best-effort allows the direct E2EE TCP port in local UFW / firewalld
