@@ -11,6 +11,7 @@ import {
   Copy,
   Cpu,
   HardDrive,
+  Info,
   MemoryStick,
   Network,
   RefreshCw,
@@ -122,14 +123,67 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
   const [netHistoryByNic, setNetHistoryByNic] = useState<Record<string, NetPoint[]>>({});
   const [showTrafficModal, setShowTrafficModal] = useState(false);
   const [mini7HoverIdx, setMini7HoverIdx] = useState<number | null>(null);
+  const [specTip, setSpecTip] = useState<{ kind: 'cpu' | 'mem'; seq: number } | null>(null);
   const inFlightRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
+  const specTipTimerRef = useRef<number | null>(null);
+  const specGridWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      if (specTipTimerRef.current) window.clearTimeout(specTipTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!visible) {
+      setSpecTip(null);
+      if (specTipTimerRef.current) {
+        window.clearTimeout(specTipTimerRef.current);
+        specTipTimerRef.current = null;
+      }
+    }
+  }, [visible, deviceId]);
+
+  useEffect(() => {
+    if (!specTip) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (specGridWrapRef.current && specGridWrapRef.current.contains(e.target as Node)) {
+        return;
+      }
+      setSpecTip(null);
+      if (specTipTimerRef.current) {
+        window.clearTimeout(specTipTimerRef.current);
+        specTipTimerRef.current = null;
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [specTip]);
+
+  const closeSpecTip = () => {
+    setSpecTip(null);
+    if (specTipTimerRef.current) {
+      window.clearTimeout(specTipTimerRef.current);
+      specTipTimerRef.current = null;
+    }
+  };
+
+  const toggleSpecTip = (kind: 'cpu' | 'mem', e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!stats) return;
+    if (specTip && specTip.kind === kind) {
+      closeSpecTip();
+      return;
+    }
+    if (specTipTimerRef.current) window.clearTimeout(specTipTimerRef.current);
+    setSpecTip((prev) => ({ kind, seq: (prev?.seq || 0) + 1 }));
+    specTipTimerRef.current = window.setTimeout(() => {
+      setSpecTip(null);
+      specTipTimerRef.current = null;
+    }, 4000);
+  };
 
   // Poll live telemetry every 2s ONLY when this monitor view is visible and connected
   useEffect(() => {
@@ -383,117 +437,200 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
       <div className="srv-monitor-inner">
         {/* Top System Hardware & OS Spec Card */}
         <section className="srv-spec-card">
-          <div className="srv-spec-top">
-            <div className="srv-spec-title-wrap">
+          <div className={`srv-spec-top ${displayIP ? 'has-ip' : 'no-ip'}`}>
+            <div className="srv-spec-primary">
               <span className="srv-host-icon">
                 <Server size={16} color="#60a5fa" />
               </span>
-              <div style={{ minWidth: 0 }}>
-                <div className="srv-spec-headline">
-                  <span className="srv-hostname">{stats?.hostname || deviceName}</span>
-                  {stats?.os_pretty && <span className="badge badge-blue">{stats.os_pretty}</span>}
-                  {stats?.kernel && (
-                    <span className="badge badge-muted srv-mono-badge" title={`Linux 内核 ${stats.kernel}`}>
-                      Kernel {stats.kernel}
-                    </span>
-                  )}
-                  {stats?.arch && <span className="badge badge-muted">{stats.arch}</span>}
-                </div>
-              </div>
+              <span className="srv-hostname">{stats?.hostname || deviceName}</span>
+              {stats?.os_pretty && (
+                <span className="badge badge-blue srv-os-badge" title={stats.os_pretty}>
+                  {stats.os_pretty}
+                </span>
+              )}
             </div>
 
-            <div className="srv-spec-actions">
-              {displayIP && (
-                <button
-                  type="button"
-                  className={`btn btn-sm srv-ip-btn ${copiedIP ? 'copied' : ''}`}
-                  onClick={() => void handleCopyIP()}
-                  title="点击复制服务器 IP 地址"
-                >
-                  <span className="srv-ip-text">{displayIP}</span>
-                  {copiedIP ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
-                </button>
+            <div className="srv-spec-meta">
+              {stats?.kernel && (
+                <span className="badge badge-muted srv-mono-badge srv-kernel-badge" title={`Linux 内核 ${stats.kernel}`}>
+                  Kernel {stats.kernel}
+                </span>
               )}
-              <button type="button" className="btn btn-sm btn-primary" onClick={onOpenTerminal}>
-                <TerminalIcon size={12} />
-                打开终端
-              </button>
+              {stats?.arch && <span className="badge badge-muted srv-arch-badge">{stats.arch}</span>}
             </div>
+
+            {displayIP && (
+              <button
+                type="button"
+                className={`btn btn-sm srv-ip-btn ${copiedIP ? 'copied' : ''}`}
+                onClick={() => void handleCopyIP()}
+                title="点击复制服务器 IP 地址"
+              >
+                <span className="srv-ip-text">{displayIP}</span>
+                {copiedIP ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
+              </button>
+            )}
+
+            <button type="button" className="btn btn-sm btn-primary srv-term-btn" onClick={onOpenTerminal}>
+              <TerminalIcon size={12} />
+              <span>打开终端</span>
+            </button>
           </div>
 
-          <div className="srv-spec-grid">
-            <div className="srv-spec-cell">
-              <span className="srv-spec-label">
-                <Cpu size={12} />
-                CPU 型号
-              </span>
-              <span
-                className="srv-spec-val"
-                title={
-                  stats
-                    ? [
-                        stats.cpu_model || '--',
-                        `${stats.cpu_cores || 1} vCPU`,
-                        stats.cpu_mhz ? `${stats.cpu_mhz.toFixed(1)} MHz` : '',
-                        stats.cpu_cache ? `缓存 ${stats.cpu_cache}` : '',
+          <div className="srv-spec-grid-wrap" ref={specGridWrapRef}>
+            {specTip && stats && (
+              <div
+                key={`${specTip.kind}-${specTip.seq}`}
+                className={`srv-spec-tip ${specTip.kind === 'mem' ? 'is-mem' : 'is-cpu'}`}
+                role="status"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="srv-spec-tip-head">
+                  <span className="srv-spec-tip-title">
+                    {specTip.kind === 'cpu' ? 'CPU 完整规格' : '内存与交换完整规格'}
+                  </span>
+                  <span className="srv-spec-tip-ttl srv-num">4s 自动关闭</span>
+                </div>
+                {specTip.kind === 'cpu' ? (
+                  <div className="srv-spec-tip-body srv-num">
+                    <div className="srv-spec-tip-main">{stats.cpu_model || '--'}</div>
+                    <div className="srv-spec-tip-sub">
+                      {[
+                        `核心：${stats.cpu_cores || 1} vCPU`,
+                        stats.cpu_mhz ? `主频：${formatCpuFreq(stats.cpu_mhz)}` : '',
+                        stats.cpu_cache ? `缓存：${stats.cpu_cache}` : '',
                       ]
                         .filter(Boolean)
-                        .join(' · ')
-                    : ''
-                }
+                        .join(' · ')}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="srv-spec-tip-body srv-num">
+                    <div className="srv-spec-tip-line">
+                      物理内存：总计 <strong>{formatBytesShort(stats.mem_total)}</strong> · 已用{' '}
+                      {formatBytesShort(stats.mem_used)} · 剩余{' '}
+                      <strong className="srv-spec-tip-good">{formatBytesShort(memAvail)}</strong>
+                    </div>
+                    <div className="srv-spec-tip-sub">
+                      {stats.swap_total > 0 ? (
+                        <>
+                          Swap 交换：总计 <strong>{formatBytesShort(stats.swap_total)}</strong> · 已用{' '}
+                          {formatBytesShort(stats.swap_used)} · 剩余 {formatBytesShort(swapAvail)}
+                        </>
+                      ) : (
+                        'Swap 交换：未启用'
+                      )}
+                    </div>
+                  </div>
+                )}
+                <div className="srv-spec-tip-bar">
+                  <div className="srv-spec-tip-bar-fill" />
+                </div>
+              </div>
+            )}
+
+            <div className="srv-spec-grid" onClick={() => { if (specTip) closeSpecTip(); }}>
+              <div
+                className={`srv-spec-cell is-interactive ${specTip?.kind === 'cpu' ? 'is-tip-open' : ''}`}
+                onClick={(e) => toggleSpecTip('cpu', e)}
               >
-                {stats ? stats.cpu_model || '--' : '读取中...'}
-              </span>
-              {stats && (
-                <span className="srv-spec-sub srv-num">
-                  {[
-                    `${stats.cpu_cores || 1} vCPU`,
-                    formatCpuFreq(stats.cpu_mhz),
-                    stats.cpu_cache ? `缓存 ${stats.cpu_cache}` : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
+                <span className="srv-spec-label">
+                  <Cpu size={12} />
+                  <span>CPU 型号</span>
+                  {stats && (
+                    <button
+                      type="button"
+                      className={`srv-info-btn ${specTip?.kind === 'cpu' ? 'active' : ''}`}
+                      onClick={(e) => toggleSpecTip('cpu', e)}
+                      aria-label="查看完整 CPU 规格"
+                      title="点击查看完整 CPU 规格"
+                    >
+                      <Info size={10} />
+                    </button>
+                  )}
                 </span>
-              )}
-            </div>
-            <div className="srv-spec-cell">
-              <span className="srv-spec-label">
-                <MemoryStick size={12} />
-                内存 / 交换规格
-              </span>
-              <span className="srv-spec-val srv-num">
-                {stats
-                  ? `${formatBytesShort(stats.mem_total)}${
-                      stats.swap_total > 0 ? ` · Swap ${formatBytesShort(stats.swap_total)}` : ' · 未启 Swap'
-                    }`
-                  : '读取中...'}
-              </span>
-              {stats && (
-                <span className="srv-spec-sub srv-num">
-                  内存剩 {formatBytesShort(memAvail)}
-                  {stats.swap_total > 0 ? ` · Swap 剩 ${formatBytesShort(swapAvail)}` : ''}
+                <span
+                  className="srv-spec-val"
+                  title={
+                    stats
+                      ? [
+                          stats.cpu_model || '--',
+                          `${stats.cpu_cores || 1} vCPU`,
+                          stats.cpu_mhz ? `${stats.cpu_mhz.toFixed(1)} MHz` : '',
+                          stats.cpu_cache ? `缓存 ${stats.cpu_cache}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : ''
+                  }
+                >
+                  {stats ? stats.cpu_model || '--' : '读取中...'}
                 </span>
-              )}
-            </div>
-            <div className="srv-spec-cell">
-              <span className="srv-spec-label">
-                <Activity size={12} />
-                持续运行
-              </span>
-              <span className="srv-spec-val srv-num">
-                {stats ? formatUptime(stats.uptime_sec) : '--'}
-              </span>
-            </div>
-            <div className="srv-spec-cell">
-              <span className="srv-spec-label">
-                <RefreshCw size={11} className={loading ? 'spin' : ''} />
-                平均负载 (1 / 5 / 15m)
-              </span>
-              <span className="srv-spec-val srv-num">
-                {stats
-                  ? `${stats.load1.toFixed(2)}  ·  ${stats.load5.toFixed(2)}  ·  ${stats.load15.toFixed(2)}`
-                  : '--'}
-              </span>
+                {stats && (
+                  <span className="srv-spec-sub srv-num">
+                    {[
+                      `${stats.cpu_cores || 1} vCPU`,
+                      formatCpuFreq(stats.cpu_mhz),
+                      stats.cpu_cache ? `缓存 ${stats.cpu_cache}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
+              </div>
+              <div
+                className={`srv-spec-cell is-interactive ${specTip?.kind === 'mem' ? 'is-tip-open' : ''}`}
+                onClick={(e) => toggleSpecTip('mem', e)}
+              >
+                <span className="srv-spec-label">
+                  <MemoryStick size={12} />
+                  <span>内存 / 交换规格</span>
+                  {stats && (
+                    <button
+                      type="button"
+                      className={`srv-info-btn ${specTip?.kind === 'mem' ? 'active' : ''}`}
+                      onClick={(e) => toggleSpecTip('mem', e)}
+                      aria-label="查看完整内存与交换规格"
+                      title="点击查看完整内存与交换规格"
+                    >
+                      <Info size={10} />
+                    </button>
+                  )}
+                </span>
+                <span className="srv-spec-val srv-num">
+                  {stats
+                    ? `${formatBytesShort(stats.mem_total)}${
+                        stats.swap_total > 0 ? ` · Swap ${formatBytesShort(stats.swap_total)}` : ' · 未启 Swap'
+                      }`
+                    : '读取中...'}
+                </span>
+                {stats && (
+                  <span className="srv-spec-sub srv-num">
+                    内存剩 {formatBytesShort(memAvail)}
+                    {stats.swap_total > 0 ? ` · Swap 剩 ${formatBytesShort(swapAvail)}` : ''}
+                  </span>
+                )}
+              </div>
+              <div className="srv-spec-cell">
+                <span className="srv-spec-label">
+                  <Activity size={12} />
+                  持续运行
+                </span>
+                <span className="srv-spec-val srv-num">
+                  {stats ? formatUptime(stats.uptime_sec) : '--'}
+                </span>
+              </div>
+              <div className="srv-spec-cell">
+                <span className="srv-spec-label">
+                  <RefreshCw size={11} className={loading ? 'spin' : ''} />
+                  平均负载 (1 / 5 / 15m)
+                </span>
+                <span className="srv-spec-val srv-num">
+                  {stats
+                    ? `${stats.load1.toFixed(2)}  ·  ${stats.load5.toFixed(2)}  ·  ${stats.load15.toFixed(2)}`
+                    : '--'}
+                </span>
+              </div>
             </div>
           </div>
         </section>

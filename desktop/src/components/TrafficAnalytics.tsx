@@ -383,30 +383,31 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
         {/* Top Header Card */}
         <section className="srv-spec-card trf-header-card">
           <div className="trf-header-row">
-            <div className="srv-spec-title-wrap">
+            <div className="trf-title-area">
               <span className="srv-host-icon">
                 <BarChart3 size={16} color="#60a5fa" />
               </span>
-              <div style={{ minWidth: 0 }}>
-                <div className="srv-spec-headline">
-                  <span className="srv-hostname">{deviceName} · 流量分析报表</span>
-                  {summary && (
-                    <span
-                      className="badge badge-blue srv-num"
-                      title={`账单重置日：每月 ${summary.config.reset_day || 1} 号 · 下次重置：${summary.cycle_end}`}
-                    >
-                      <Calendar size={11} />
-                      {formatCycleRangeShort(summary.cycle_start, summary.cycle_end)} · 剩 {summary.days_left} 天
-                    </span>
-                  )}
-                  {summary && (
-                    <span className="badge badge-muted">{billingModeLabel(billingMode)}</span>
-                  )}
-                </div>
-              </div>
+              <span className="srv-hostname" title={`${deviceName} · 流量分析报表`}>
+                {deviceName} · 流量<span className="trf-title-desktop-only">分析</span>报表
+              </span>
             </div>
 
-            <div className="trf-header-actions">
+            <div className="trf-badges-area">
+              {summary && (
+                <span
+                  className="badge badge-blue srv-num trf-cycle-badge"
+                  title={`账单重置日：每月 ${summary.config.reset_day || 1} 号 · 下次重置：${summary.cycle_end}`}
+                >
+                  <Calendar size={11} className="trf-badge-cal-icon" />
+                  {formatCycleRangeShort(summary.cycle_start, summary.cycle_end)} · 剩 {summary.days_left} 天
+                </span>
+              )}
+              {summary && (
+                <span className="badge badge-muted trf-mode-badge">{billingModeLabel(billingMode)}</span>
+              )}
+            </div>
+
+            <div className="trf-tools-area">
               {availableInterfaces.length > 0 && (
                 <select
                   className="select-sm trf-nic-select"
@@ -431,9 +432,10 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
                 disabled={loading || !connected}
                 onClick={() => void loadReport(selectedYear, selectedNic, false)}
                 title="立即刷新流量报表"
+                aria-label="刷新流量报表"
               >
                 <RefreshCw size={12} className={loading ? 'spin' : ''} />
-                <span>刷新</span>
+                <span className="trf-btn-desktop-label">刷新</span>
               </button>
 
               <button
@@ -444,34 +446,54 @@ export const TrafficAnalytics: React.FC<TrafficAnalyticsProps> = ({
                 title="将当前视图的分时段流量明细导出为 CSV 文件"
               >
                 {exportedCsv ? <Check size={12} color="#34d399" /> : <Download size={12} />}
-                <span>{exportedCsv ? '已导出' : '导出 CSV'}</span>
+                <span>
+                  {exportedCsv ? (
+                    '已导出'
+                  ) : (
+                    <>
+                      <span className="trf-btn-desktop-label">导出 </span>CSV
+                    </>
+                  )}
+                </span>
               </button>
-
-              {hasKiwiBinding && onOpenVpsPanel && (
-                <button
-                  type="button"
-                  className="btn btn-sm srv-kiwi-panel-btn"
-                  onClick={onOpenVpsPanel}
-                  title="打开搬瓦工 KiwiVM 面板（电源 / 快照 / 换机房）"
-                >
-                  <Cloud size={12} />
-                  <span>VPS 面板</span>
-                </button>
-              )}
-
-              {onUpdateTrafficConfig && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary trf-cfg-btn"
-                  disabled={!summary}
-                  onClick={() => setShowSettingsModal(true)}
-                  title="配置账单重置日、月限额、搬瓦工 KiwiVM API 与初始校准"
-                >
-                  <Settings size={12} />
-                  <span>账单设置</span>
-                </button>
-              )}
             </div>
+
+            {((hasKiwiBinding && onOpenVpsPanel) || onUpdateTrafficConfig) && (
+              <div
+                className={`trf-cta-group ${
+                  hasKiwiBinding && onOpenVpsPanel && onUpdateTrafficConfig ? 'is-pair' : ''
+                }`}
+              >
+                {hasKiwiBinding && onOpenVpsPanel && (
+                  <button
+                    type="button"
+                    className="btn btn-sm srv-kiwi-panel-btn trf-vps-btn"
+                    onClick={onOpenVpsPanel}
+                    title="打开搬瓦工 KiwiVM 面板（电源 / 快照 / 换机房）"
+                  >
+                    <Cloud size={12} />
+                    <span>
+                      VPS<span className="trf-pair-desktop-only"> 面板</span>
+                    </span>
+                  </button>
+                )}
+
+                {onUpdateTrafficConfig && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary trf-cfg-btn"
+                    disabled={!summary}
+                    onClick={() => setShowSettingsModal(true)}
+                    title="配置账单重置日、月限额、搬瓦工 KiwiVM API 与初始校准"
+                  >
+                    <Settings size={12} />
+                    <span>
+                      <span className="trf-pair-desktop-only">账单</span>设置
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </section>
 

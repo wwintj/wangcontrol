@@ -4770,8 +4770,23 @@ select.select-sm {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
+}
+
+.srv-spec-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.srv-spec-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-right: auto;
 }
 
 .srv-spec-title-wrap {
@@ -4824,6 +4839,11 @@ select.select-sm {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   gap: 6px;
+  flex-shrink: 0;
+}
+
+.srv-term-btn {
+  flex-shrink: 0;
 }
 
 .srv-ip-btn.copied {
@@ -4837,6 +4857,10 @@ select.select-sm {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.srv-spec-grid-wrap {
+  position: relative;
 }
 
 .srv-spec-grid {
@@ -4860,12 +4884,149 @@ select.select-sm {
   gap: 3px;
 }
 
+.srv-spec-cell.is-interactive {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 3px 4px;
+  margin: -3px -4px;
+  transition: background-color 0.14s ease;
+}
+
+.srv-spec-cell.is-interactive:hover,
+.srv-spec-cell.is-interactive.is-tip-open {
+  background: rgba(59, 130, 246, 0.08);
+}
+
 .srv-spec-label {
   font-size: 11px;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.srv-info-btn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.38);
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.srv-info-btn:hover,
+.srv-info-btn.active {
+  background: rgba(59, 130, 246, 0.34);
+  border-color: rgba(96, 165, 250, 0.72);
+  color: #ffffff;
+}
+
+.srv-spec-tip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: min(360px, 100%);
+  z-index: 35;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(96, 165, 250, 0.48);
+  border-radius: 10px;
+  padding: 9px 11px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.56);
+  animation: srvSpecTipIn 0.16s ease-out;
+}
+
+.srv-spec-tip.is-mem {
+  left: min(32%, calc(100% - 360px));
+}
+
+@keyframes srvSpecTipIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.srv-spec-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.srv-spec-tip-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #93c5fd;
+}
+
+.srv-spec-tip-ttl {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.srv-spec-tip-body {
+  font-size: 12px;
+  color: #f1f5f9;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.srv-spec-tip-main {
+  font-weight: 600;
+}
+
+.srv-spec-tip-line strong {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.srv-spec-tip-good {
+  color: #34d399 !important;
+}
+
+.srv-spec-tip-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.srv-spec-tip-bar {
+  height: 2px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.srv-spec-tip-bar-fill {
+  height: 100%;
+  background: #60a5fa;
+  transform-origin: left center;
+  animation: srvSpecTipCountdown 4s linear forwards;
+}
+
+@keyframes srvSpecTipCountdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
 .srv-spec-val {
@@ -6393,8 +6554,38 @@ select.select-sm {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
+}
+
+.trf-title-area {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.trf-badges-area {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-right: auto;
+  min-width: 0;
+}
+
+.trf-tools-area {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.trf-cta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
 }
 
 .trf-header-actions {
@@ -11448,16 +11639,121 @@ body.fleet-reordering * {
     -webkit-overflow-scrolling: touch;
   }
 
-  /* 1. ServerMonitor (概览) mobile fixes: zero IP/badge overlap, zero annual-pill crush, clean compact tables */
+  /* 1. ServerMonitor (概览) mobile fixes: ultra-compact 2-row header + full-width spec info popovers */
   .srv-spec-card {
-    padding: 13px 12px;
-    gap: 10px;
+    padding: 11px 11px;
+    gap: 9px;
   }
 
   .srv-spec-top {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "primary ip"
+      "meta term";
+    align-items: center;
+    gap: 7px 6px;
+  }
+
+  .srv-spec-top.no-ip .srv-spec-primary {
+    grid-column: 1 / -1;
+  }
+
+  .srv-spec-primary {
+    grid-area: primary;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .srv-spec-card .srv-host-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+  }
+
+  .srv-spec-card .srv-host-icon svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .srv-spec-card .srv-hostname {
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .srv-os-badge {
+    display: inline-block;
+    font-size: 10.5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 118px;
+    flex-shrink: 1;
+  }
+
+  .srv-ip-btn {
+    grid-area: ip;
+    justify-self: end;
+    height: 24px;
+    padding: 0 7px;
+    font-size: 11px;
+    gap: 4px;
+    border-radius: 6px;
+  }
+
+  .srv-ip-text {
+    max-width: 112px;
+  }
+
+  .srv-spec-meta {
+    grid-area: meta;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    margin-right: 0;
+  }
+
+  .srv-kernel-badge {
+    display: inline-block;
+    font-size: 10.5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .srv-arch-badge {
+    font-size: 10.5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .srv-term-btn {
+    grid-area: term;
+    justify-self: end;
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    gap: 4px;
+    border-radius: 7px;
+  }
+
+  .srv-spec-tip,
+  .srv-spec-tip.is-mem {
+    left: 0;
+    right: 0;
+    width: auto;
+    bottom: calc(100% + 5px);
   }
 
   .srv-spec-title-wrap {
@@ -11565,11 +11861,151 @@ body.fleet-reordering * {
     width: 68px !important;
   }
 
-  /* 2. TrafficAnalytics (流量) mobile fixes: no vertical 1-char heading, crisp KPI cards, 4-col fit table */
+  /* 2. TrafficAnalytics (流量) mobile fixes: ultra-compact 2-row header A (all 5 actions inside 2 rows!) */
+  .trf-header-card {
+    padding: 10px 11px;
+  }
+
   .trf-header-row {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title tools"
+      "badges cta";
+    align-items: center;
+    gap: 7px 6px;
+  }
+
+  .trf-title-area {
+    grid-area: title;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .trf-title-desktop-only,
+  .trf-btn-desktop-label,
+  .trf-badge-cal-icon {
+    display: none;
+  }
+
+  .trf-tools-area {
+    grid-area: tools;
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  select.select-sm.trf-nic-select {
+    width: 58px;
+    height: 25px;
+    padding: 0 5px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .trf-refresh-btn {
+    width: 25px;
+    height: 25px;
+    padding: 0;
+    border-radius: 6px;
+  }
+
+  .trf-csv-btn {
+    width: 50px;
+    height: 25px;
+    padding: 0;
+    font-size: 11px;
+    gap: 3px;
+    border-radius: 6px;
+  }
+
+  .trf-badges-area {
+    grid-area: badges;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    margin-right: 0;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  .trf-cycle-badge {
+    display: inline-block;
+    font-size: 10.5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .trf-mode-badge {
+    font-size: 10.5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .trf-cta-group {
+    grid-area: cta;
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 0;
+  }
+
+  .trf-cta-group.is-pair {
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid rgba(96, 165, 250, 0.42);
+    background: rgba(15, 23, 42, 0.85);
+  }
+
+  .trf-cta-group.is-pair .trf-pair-desktop-only {
+    display: none;
+  }
+
+  .trf-cta-group.is-pair .trf-vps-btn {
+    width: 48px;
+    height: 25px;
+    padding: 0;
+    border: none;
+    border-right: 1px solid rgba(96, 165, 250, 0.3);
+    border-radius: 0;
+    font-size: 11px;
+    gap: 3px;
+    justify-content: center;
+    box-shadow: none;
+  }
+
+  .trf-cta-group.is-pair .trf-cfg-btn {
+    width: 48px;
+    height: 25px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    font-size: 11px;
+    gap: 3px;
+    justify-content: center;
+    box-shadow: none;
+  }
+
+  .trf-cta-group:not(.is-pair) .trf-cfg-btn,
+  .trf-cta-group:not(.is-pair) .trf-vps-btn {
+    width: 76px;
+    height: 25px;
+    padding: 0;
+    font-size: 11px;
+    gap: 4px;
+    border-radius: 7px;
+    justify-content: center;
   }
 
   .trf-header-actions {
@@ -11966,7 +12402,6 @@ body.fleet-reordering * {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .trf-header-actions,
   .srv-traffic-annual,
   .batch-upgrade-head {
     flex-wrap: wrap;
