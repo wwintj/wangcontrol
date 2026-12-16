@@ -4087,7 +4087,7 @@ select.select-sm {
   width: 100%;
   background: linear-gradient(90deg, #3b82f6, #60a5fa);
   transform-origin: left center;
-  animation: relayTipCountdown 4s linear forwards;
+  animation: relayTipCountdown 5s linear forwards;
 }
 
 @keyframes relayTipCountdown {
@@ -5188,7 +5188,7 @@ select.select-sm {
   height: 100%;
   background: #60a5fa;
   transform-origin: left center;
-  animation: srvSpecTipCountdown 4s linear forwards;
+  animation: srvSpecTipCountdown 5s linear forwards;
 }
 
 @keyframes srvSpecTipCountdown {

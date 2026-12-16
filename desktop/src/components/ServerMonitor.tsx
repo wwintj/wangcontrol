@@ -182,7 +182,7 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
     specTipTimerRef.current = window.setTimeout(() => {
       setSpecTip(null);
       specTipTimerRef.current = null;
-    }, 4000);
+    }, 5000);
   };
 
   // Poll live telemetry every 2s ONLY when this monitor view is visible and connected
@@ -489,7 +489,7 @@ export const ServerMonitor: React.FC<ServerMonitorProps> = ({
                   <span className="srv-spec-tip-title">
                     {specTip.kind === 'cpu' ? 'CPU 完整规格' : '内存与交换完整规格'}
                   </span>
-                  <span className="srv-spec-tip-ttl srv-num">4s 自动关闭</span>
+                  <span className="srv-spec-tip-ttl srv-num">5s 自动关闭</span>
                 </div>
                 {specTip.kind === 'cpu' ? (
                   <div className="srv-spec-tip-body srv-num">

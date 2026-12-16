@@ -473,7 +473,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     relayInfoTipTimerRef.current = window.setTimeout(() => {
       setRelayInfoTip(null);
       relayInfoTipTimerRef.current = null;
-    }, 4000);
+    }, 5000);
   };
 
   const handleCopyRelayUrl = async (id: string, url: string, e: React.MouseEvent) => {
@@ -1808,7 +1808,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <span className="relay-info-popover-title">
                                   #{idx + 1} {idx === 0 ? '主' : '备'} · {entry.name.trim() || `中转 #${idx + 1}`}
                                 </span>
-                                <span className="relay-info-popover-ttl">4s 自动关闭</span>
+                                <span className="relay-info-popover-ttl">5s 自动关闭</span>
                               </div>
                               <div className="relay-info-popover-url-row">
                                 <span className="relay-info-popover-url">{entry.url.trim() || '未填写地址'}</span>

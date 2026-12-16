@@ -24,3 +24,14 @@
 - Every modal/dialog MUST have an explicit top-right `X` close button (and explicit `取消` action button where applicable); only clicking those explicit close controls (or completing the form action) may dismiss the modal.
 - Lightweight ephemeral popovers/context menus (e.g. right-click menu, dropdown selector) may still close on outside click, but all modal windows / form dialogs / confirmation dialogs MUST strictly forbid backdrop click-to-close.
 
+## 4. Info Popover (`ⓘ`) Auto-Dismiss Standard (MANDATORY)
+- **ALL `ⓘ` info popovers / floating detail bubbles across the entire application MUST use a uniform 5-second (`5000ms`) auto-dismiss duration.**
+- Every such popover MUST synchronize:
+  - JS auto-dismiss timeout: `5000` ms;
+  - Countdown progress bar CSS animation: `5s linear forwards`;
+  - Visible TTL label: `5s 自动关闭`;
+  - Plus immediate dismissal on outside click (`pointerdown`) or re-tapping the trigger `ⓘ` button.
+- Current locations enforced (and all future `ⓘ` popovers must follow the same 5s standard):
+  - `desktop/src/components/ServerMonitor.tsx` (Overview CPU / Memory `ⓘ` spec popover + `.srv-spec-tip-bar-fill`);
+  - `desktop/src/components/Modals.tsx` (Settings → Relay `ⓘ` domain & scope popover + `.relay-info-popover-bar-fill`).
+
