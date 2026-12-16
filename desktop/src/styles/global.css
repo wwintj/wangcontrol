@@ -2743,6 +2743,12 @@ select.select-sm {
   flex-wrap: wrap;
 }
 
+.file-header-roots,
+.file-header-path,
+.file-header-actions {
+  display: contents;
+}
+
 .file-path-input {
   flex: 1;
   min-width: 200px;
@@ -11439,25 +11445,496 @@ body.fleet-reordering * {
 
   .srv-table-wrap {
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
-  .srv-nic-table,
+  /* 1. ServerMonitor (概览) mobile fixes: zero IP/badge overlap, zero annual-pill crush, clean compact tables */
+  .srv-spec-card {
+    padding: 13px 12px;
+    gap: 10px;
+  }
+
+  .srv-spec-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .srv-spec-title-wrap {
+    width: 100%;
+    flex: none;
+  }
+
+  .srv-spec-headline {
+    gap: 5px;
+  }
+
+  .srv-spec-actions {
+    width: 100%;
+    justify-content: space-between;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .srv-card {
+    padding: 12px;
+  }
+
+  .srv-card-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .srv-traffic-head-left,
+  .srv-traffic-head-right {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .srv-traffic-annual {
+    height: auto !important;
+    min-height: 34px;
+    padding: 7px 10px !important;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .srv-traffic-annual-vals {
+    flex: 1 1 100%;
+    order: 3;
+    justify-content: flex-start;
+    white-space: normal;
+    flex-wrap: wrap;
+    font-size: 11px;
+  }
+
+  .srv-traffic-forecast,
+  .srv-traffic-foot {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+
+  .srv-nic-table {
+    min-width: 0 !important;
+    width: 100%;
+    font-size: 11px;
+  }
+
+  .srv-nic-table th,
+  .srv-nic-table td {
+    padding: 6px 4px !important;
+    font-size: 11px;
+  }
+
+  .srv-nic-table th:nth-child(2),
+  .srv-nic-table th:nth-child(3) {
+    width: 56px !important;
+  }
+
+  .srv-nic-table th:nth-child(4),
+  .srv-nic-table th:nth-child(5) {
+    width: 54px !important;
+  }
+
+  .srv-traffic-metric {
+    padding: 7px 8px;
+  }
+
   .srv-disk-table {
-    min-width: 440px;
+    min-width: 0 !important;
+    width: 100%;
   }
 
+  .srv-disk-table th,
+  .srv-disk-table td {
+    padding: 6px 4px !important;
+    font-size: 11px;
+  }
+
+  .srv-disk-table th:nth-child(3),
+  .srv-disk-table td:nth-child(3) {
+    display: none;
+  }
+
+  .srv-disk-table th:nth-child(2),
+  .srv-disk-table th:nth-child(4) {
+    width: 56px !important;
+  }
+
+  .srv-disk-table th:nth-child(5) {
+    width: 68px !important;
+  }
+
+  /* 2. TrafficAnalytics (流量) mobile fixes: no vertical 1-char heading, crisp KPI cards, 4-col fit table */
+  .trf-header-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .trf-header-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .trf-kpi-grid {
+    gap: 8px;
+  }
+
+  .trf-kpi-card {
+    padding: 10px 11px;
+    gap: 5px;
+  }
+
+  .trf-kpi-top {
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: 0;
+  }
+
+  .trf-kpi-label {
+    white-space: normal;
+    font-size: 11px;
+  }
+
+  .trf-kpi-val {
+    font-size: 18px;
+  }
+
+  .trf-kpi-quota-pct {
+    width: 34px;
+    font-size: 10px;
+  }
+
+  .trf-kpi-sub {
+    white-space: normal;
+    flex-wrap: wrap;
+    font-size: 10.5px;
+    line-height: 1.4;
+    gap: 3px 5px;
+  }
+
+  .trf-range-seg {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .trf-range-btn {
+    padding: 0 4px;
+    font-size: 11px;
+    text-align: center;
+  }
+
+  .trf-inspect-bar {
+    height: auto !important;
+    min-height: 30px;
+    padding: 6px 9px;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .trf-inspect-metrics {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .trf-table-card .srv-card-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .trf-table-card .srv-card-head > div:first-child {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .trf-table-card .srv-card-title {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .trf-table-controls {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .trf-filter-btn {
+    width: auto !important;
+    padding: 0 9px !important;
+  }
+
+  .trf-sort-btn {
+    min-width: 0 !important;
+    padding: 0 8px !important;
+    font-size: 11px;
+  }
+
+  .trf-table th:nth-child(5),
+  .trf-table td:nth-child(5) {
+    display: none;
+  }
+
+  .trf-table th,
+  .trf-table td {
+    padding: 7px 5px !important;
+    font-size: 11.5px;
+  }
+
+  .trf-table th:nth-child(1) {
+    width: 88px !important;
+  }
+
+  .trf-table th:nth-child(2),
+  .trf-table th:nth-child(3),
+  .trf-table th:nth-child(4) {
+    width: auto !important;
+  }
+
+  /* 3. RemoteTerminal (终端) mobile fixes: all toolbar buttons fit cleanly with zero clipped sliver */
+  .terminal-bar {
+    gap: 4px;
+    padding: 0 4px;
+  }
+
+  .terminal-tabs-scroll {
+    gap: 4px;
+  }
+
+  .terminal-tab {
+    width: auto !important;
+    min-width: 78px;
+    max-width: 110px;
+    padding: 0 5px 0 7px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+
+  .terminal-new-btn,
+  .terminal-clear-btn,
+  .terminal-act-btn {
+    width: auto !important;
+    padding: 0 7px !important;
+    font-size: 11px;
+    gap: 3px;
+  }
+
+  .terminal-bar-actions {
+    gap: 4px;
+  }
+
+  /* 4. FileManager (文件) mobile fixes: clean 3-row toolbar, no orphan button, concise header */
   .file-manager {
     padding: 10px;
     gap: 8px;
   }
 
+  .file-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+  }
+
+  .file-header-roots {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .file-header-roots::-webkit-scrollbar {
+    display: none;
+  }
+
+  .file-header-roots .btn {
+    flex-shrink: 0;
+  }
+
+  .file-header-path {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .file-header-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+
+  .file-header-actions .btn {
+    justify-content: center;
+    padding: 0 6px;
+    font-size: 11.5px;
+    height: 32px;
+  }
+
   .file-path-input {
-    min-width: 120px;
+    min-width: 0;
+    flex: 1;
+    height: 32px;
+  }
+
+  .file-drag-hint {
+    display: none;
+  }
+
+  .file-table th:nth-child(2) {
+    width: 66px !important;
   }
 
   .file-table th:nth-child(3),
   .file-table td:nth-child(3) {
     display: none;
+  }
+
+  .file-table th:nth-child(4) {
+    width: 78px !important;
+  }
+
+  .file-table th,
+  .file-table td {
+    padding: 8px 8px;
+  }
+
+  /* 5. LanTunnelPanel (穿透) mobile fixes: 6-col form grid & stacked rule cards (zero vertical 1-char crush!) */
+  .lan-tunnel-scroll {
+    padding: 12px 10px 22px;
+  }
+
+  .lan-tunnel-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .lan-tunnel-header > .btn {
+    align-self: flex-start;
+  }
+
+  .lan-tunnel-title {
+    font-size: 15px;
+    flex-wrap: wrap;
+  }
+
+  .lan-tunnel-env-bar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+    padding: 11px 12px;
+  }
+
+  .lan-tunnel-env-item {
+    min-width: 0;
+    padding-right: 0;
+    border-right: none;
+  }
+
+  .lan-tunnel-card {
+    padding: 12px;
+  }
+
+  .lan-tunnel-form {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .lan-tunnel-form .lan-f-label {
+    grid-column: span 6;
+    width: 100% !important;
+    min-width: 0;
+  }
+
+  .lan-tunnel-form .lan-f-host {
+    grid-column: span 4;
+    width: 100% !important;
+    min-width: 0;
+  }
+
+  .lan-tunnel-form .lan-f-port {
+    grid-column: span 2;
+    width: 100% !important;
+    min-width: 0;
+  }
+
+  .lan-tunnel-form .lan-f-proto {
+    grid-column: span 2;
+    width: 100% !important;
+    height: 36px !important;
+  }
+
+  .lan-tunnel-form .lan-f-submit {
+    grid-column: span 4;
+    width: 100% !important;
+    height: 36px !important;
+    justify-content: center;
+  }
+
+  .lan-tunnel-table,
+  .lan-tunnel-table tbody {
+    display: block;
+    width: 100%;
+  }
+
+  .lan-tunnel-table thead {
+    display: none;
+  }
+
+  .lan-tunnel-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 7px 10px;
+    padding: 12px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  }
+
+  .lan-tunnel-table tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .lan-tunnel-table td {
+    display: block;
+    padding: 0 !important;
+    border-bottom: none !important;
+  }
+
+  .lan-tunnel-table td:nth-child(1) {
+    grid-column: 1 / -1;
+  }
+
+  .lan-tunnel-table td:nth-child(2) {
+    grid-column: 1 / 2;
+    align-self: center;
+  }
+
+  .lan-tunnel-table td:nth-child(3) {
+    grid-column: 2 / 3;
+    text-align: right;
+    align-self: center;
+  }
+
+  .lan-tunnel-table td:nth-child(4) {
+    grid-column: 1 / -1;
+    padding-top: 4px !important;
+  }
+
+  .lan-tunnel-table td:nth-child(3) .lan-tunnel-status-cell {
+    justify-content: flex-end;
+  }
+
+  .lan-tunnel-table .lan-tunnel-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .transfer-card {

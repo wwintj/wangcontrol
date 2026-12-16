@@ -962,43 +962,50 @@ export const FileManager: React.FC<FileManagerProps> = ({
   return (
     <div className="file-manager" style={{ display: active ? 'flex' : 'none' }}>
       <div className="file-header">
-        {roots.map((r) => (
-          <button
-            key={r.path}
-            className={`btn btn-sm ${currentPath.startsWith(r.path) ? 'btn-primary' : ''}`}
-            onClick={() => listDir(r.path)}
-          >
-            <HardDrive size={12} />
-            {r.name}
-          </button>
-        ))}
+        <div className="file-header-roots">
+          {roots.map((r) => (
+            <button
+              key={r.path}
+              className={`btn btn-sm ${currentPath.startsWith(r.path) ? 'btn-primary' : ''}`}
+              onClick={() => listDir(r.path)}
+            >
+              <HardDrive size={12} />
+              {r.name}
+            </button>
+          ))}
+        </div>
 
-        <button className="btn btn-sm" onClick={goParent} title="返回上级目录">
-          <ArrowUp size={13} />
-        </button>
-        <input
-          className="file-path-input"
-          value={pathInput}
-          onChange={(e) => setPathInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') listDir(pathInput);
-          }}
-        />
-        <button className="btn btn-sm" onClick={handleRefresh} title="刷新" disabled={!connected}>
-          <RefreshCw size={13} className={loading ? 'spin' : ''} />
-        </button>
-        <button className="btn btn-sm" onClick={handleMkdir}>
-          <FolderPlus size={13} />
-          新建文件夹
-        </button>
-        <button className="btn btn-sm" onClick={() => folderInputRef.current?.click()}>
-          <FolderUp size={13} />
-          上传文件夹
-        </button>
-        <button className="btn btn-sm btn-primary" onClick={() => fileInputRef.current?.click()}>
-          <Upload size={13} />
-          上传文件
-        </button>
+        <div className="file-header-path">
+          <button className="btn btn-sm" onClick={goParent} title="返回上级目录">
+            <ArrowUp size={13} />
+          </button>
+          <input
+            className="file-path-input"
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') listDir(pathInput);
+            }}
+          />
+          <button className="btn btn-sm" onClick={handleRefresh} title="刷新" disabled={!connected}>
+            <RefreshCw size={13} className={loading ? 'spin' : ''} />
+          </button>
+        </div>
+
+        <div className="file-header-actions">
+          <button className="btn btn-sm" onClick={handleMkdir}>
+            <FolderPlus size={13} />
+            新建文件夹
+          </button>
+          <button className="btn btn-sm" onClick={() => folderInputRef.current?.click()}>
+            <FolderUp size={13} />
+            上传文件夹
+          </button>
+          <button className="btn btn-sm btn-primary" onClick={() => fileInputRef.current?.click()}>
+            <Upload size={13} />
+            上传文件
+          </button>
+        </div>
         <input
           ref={folderInputRef}
           type="file"
@@ -1162,7 +1169,9 @@ export const FileManager: React.FC<FileManagerProps> = ({
         <table className="file-table">
           <thead>
             <tr>
-              <th>名称（支持拖拽本地文件或文件夹到此处直接上传）</th>
+              <th>
+                名称<span className="file-drag-hint">（支持拖拽本地文件或文件夹到此处直接上传）</span>
+              </th>
               <th style={{ width: 108 }}>大小</th>
               <th style={{ width: 168 }}>修改时间</th>
               <th style={{ width: 100, textAlign: 'right' }}>操作</th>

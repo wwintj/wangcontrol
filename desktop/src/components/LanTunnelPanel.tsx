@@ -635,6 +635,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
           <div className="lan-tunnel-form">
             <input
               type="text"
+              className="lan-f-label"
               placeholder="备注名称（如 爱快主路由 / qBittorrent）"
               value={formLabel}
               onChange={(e) => setFormLabel(e.target.value)}
@@ -642,6 +643,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
             />
             <input
               type="text"
+              className="lan-f-host"
               placeholder="对方内网 IP（如 192.168.1.1）"
               value={formHost}
               onChange={(e) => setFormHost(e.target.value)}
@@ -649,6 +651,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
             />
             <input
               type="text"
+              className="lan-f-port"
               placeholder="端口"
               value={formPort}
               onChange={(e) => setFormPort(e.target.value.replace(/[^\d]/g, '').slice(0, 5))}
@@ -658,7 +661,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
               }}
             />
             <select
-              className="select-sm"
+              className="select-sm lan-f-proto"
               value={formProto}
               onChange={(e) => setFormProto(e.target.value as 'http' | 'https' | 'tcp')}
               style={{ width: 84, height: 34 }}
@@ -669,7 +672,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
             </select>
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary btn-sm lan-f-submit"
               disabled={!connected}
               onClick={() => void handleAddCustomRule()}
               style={{ height: 34, padding: '0 14px', flexShrink: 0 }}
