@@ -8,16 +8,33 @@ import (
 )
 
 func TestIsSecureDesktopStatus(t *testing.T) {
-	nonSecure := []string{"", "Default", "default", "Session 1 active", "Session 0 (starting worker)", "Headless"}
-	for _, s := range nonSecure {
-		if isSecureDesktopStatus(s) {
-			t.Fatalf("expected %q to be treated as non-secure desktop", s)
+	winNonSecure := []string{"", "Default", "default", "Session 1 active", "Session 0 (starting worker)", "Headless", "Headless (no display)"}
+	for _, s := range winNonSecure {
+		if isSecureDesktopStatusForOS("windows", s) {
+			t.Fatalf("expected windows %q to be treated as non-secure desktop", s)
 		}
 	}
-	secure := []string{"Winlogon", "ScreenSaver", "UAC"}
-	for _, s := range secure {
-		if !isSecureDesktopStatus(s) {
-			t.Fatalf("expected %q to be treated as secure desktop", s)
+	winSecure := []string{"Winlogon", "ScreenSaver", "UAC"}
+	for _, s := range winSecure {
+		if !isSecureDesktopStatusForOS("windows", s) {
+			t.Fatalf("expected windows %q to be treated as secure desktop", s)
+		}
+	}
+	// Linux and macOS desktop statuses must NEVER be misclassified as Windows Secure Desktops!
+	nonWinStatuses := []string{
+		"X11 :0",
+		"X11 :1",
+		"Initializing X11",
+		"Headless (no X11 display; run setup-headless-desktop.sh)",
+		"macOS Desktop",
+		"macOS Virtual Display",
+		"Winlogon",
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, s := range nonWinStatuses {
+			if isSecureDesktopStatusForOS(goos, s) {
+				t.Fatalf("expected %s %q to NEVER be treated as Windows secure desktop", goos, s)
+			}
 		}
 	}
 }

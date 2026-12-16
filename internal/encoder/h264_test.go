@@ -407,6 +407,31 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 	if got := tb.String(); got != "rld12345" {
 		t.Fatalf("tailBuffer = %q, want %q", got, "rld12345")
 	}
+
+	// 7. Software libx264 on low-vCPU 1080p VMs paces FPS cleanly (2 vCPU -> 30fps, 4 vCPU -> 45fps, 8 vCPU -> 60fps)
+	for _, tc := range []struct {
+		cpus    int
+		wantFPS int
+	}{
+		{cpus: 2, wantFPS: 30},
+		{cpus: 4, wantFPS: 45},
+		{cpus: 8, wantFPS: 60},
+	} {
+		vmSpec, err := buildX11GrabArgs(DirectX11Options{
+			Display:     ":1",
+			SrcWidth:    1920,
+			SrcHeight:   1080,
+			FPS:         60,
+			BitrateKbps: 5000,
+			CPUCount:    tc.cpus,
+		}, "libx264", false)
+		if err != nil {
+			t.Fatalf("buildX11GrabArgs cpu=%d failed: %v", tc.cpus, err)
+		}
+		if vmSpec.FPS != tc.wantFPS {
+			t.Fatalf("buildX11GrabArgs cpu=%d fps=%d, want %d", tc.cpus, vmSpec.FPS, tc.wantFPS)
+		}
+	}
 }
 
 func TestSelectH264Level(t *testing.T) {

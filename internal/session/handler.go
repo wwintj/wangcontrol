@@ -956,12 +956,22 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 // isSecureDesktopStatus reports whether the host is currently displaying a Windows Secure Desktop
 // (Winlogon lock screen, Ctrl+Alt+Del, UAC consent prompt, or ScreenSaver) where DXGI/vsrc_amf
 // zero-copy capture is intentionally blocked by Windows.
+// Strictly Windows-only: Linux ("X11 :0", "X11 :1") and macOS ("macOS Desktop") statuses must
+// NEVER be misclassified as Windows Secure Desktops (which would disable x11grab/VideoToolbox).
 func isSecureDesktopStatus(status string) bool {
+	return isSecureDesktopStatusForOS(runtime.GOOS, status)
+}
+
+func isSecureDesktopStatusForOS(goos, status string) bool {
+	if goos != "windows" {
+		return false
+	}
 	s := strings.TrimSpace(status)
 	if s == "" || strings.EqualFold(s, "Default") {
 		return false
 	}
-	if strings.HasPrefix(s, "Session ") || strings.EqualFold(s, "Headless") {
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "session ") || strings.HasPrefix(lower, "headless") {
 		return false
 	}
 	return true
@@ -1057,6 +1067,9 @@ func (h *Handler) screenLoop() {
 
 		if wasPaused {
 			wasPaused = false
+			// Clear any stale pre-pause unacked frame delta so resuming a tab never triggers
+			// spurious congestion-window stalls or GOP drops on frame #1.
+			h.lastAckSeq.Store(h.lastSentSeq.Load())
 			cachedDisps = h.backend.Displays()
 			curStatus := h.backend.DesktopStatus()
 			lastStatusPoll = time.Now()

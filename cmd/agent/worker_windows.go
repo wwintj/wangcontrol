@@ -60,6 +60,7 @@ func runDesktopWorker(addr, token string) error {
 
 		directMu     sync.Mutex
 		directCancel context.CancelFunc
+		directDone   chan struct{}
 		directSeq    uint64
 
 		audioMu     sync.Mutex
@@ -79,6 +80,7 @@ func runDesktopWorker(addr, token string) error {
 			directCancel()
 			directCancel = nil
 		}
+		directDone = nil
 		directMu.Unlock()
 	}
 	defer closeWorkerH264()
@@ -180,22 +182,42 @@ func runDesktopWorker(addr, token string) error {
 		h264Mu.Unlock()
 
 		streamCtx, cancel := context.WithCancel(r.Context())
+		myDone := make(chan struct{})
 		directMu.Lock()
-		if directCancel != nil {
-			directCancel()
-		}
+		prevCancel := directCancel
+		prevDone := directDone
 		directSeq++
 		myDirectSeq := directSeq
 		directCancel = cancel
+		directDone = myDone
 		directMu.Unlock()
 		defer func() {
 			cancel()
+			close(myDone)
 			directMu.Lock()
 			if directSeq == myDirectSeq {
 				directCancel = nil
+				directDone = nil
 			}
 			directMu.Unlock()
 		}()
+		// Cancel any superseded zero-copy stream AND wait for its ffmpeg.exe to exit and
+		// release DXGI Desktop Duplication before launching the new stream (prevents 25fps
+		// GDI/pipe fallback on rapid tab switches or preset changes!).
+		if prevCancel != nil {
+			prevCancel()
+		}
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-streamCtx.Done():
+				return
+			case <-time.After(1500 * time.Millisecond):
+			}
+		}
+		if streamCtx.Err() != nil {
+			return
+		}
 
 		flusher, _ := w.(http.Flusher)
 		headersSent := false

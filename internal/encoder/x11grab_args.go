@@ -21,6 +21,7 @@ type DirectX11Options struct {
 	FPS              int
 	BitrateKbps      int
 	PreferHEVC       bool
+	CPUCount         int // Optional host logical CPU count (0 = unconstrained) for software libx264 pacing on small VMs
 }
 
 type x11GrabSpec struct {
@@ -66,9 +67,19 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 	if monHz := NormalizeMonitorRefreshHz(opts.MonitorRefreshHz); monHz >= 30 && fps > monHz {
 		fps = monHz
 	}
-	// Software libx264 on GPU-less VMs shouldn't attempt 120fps bursts on standard 60Hz virtual displays.
-	if enc == "libx264" && fps > 60 {
-		fps = 60
+	// Software libx264 on GPU-less VMs shouldn't attempt 120fps bursts or saturate 2-4 vCPU KVM guests
+	// (e.g. Unraid QXL/llvmpipe VMs), which would starve Xorg/GNOME and degrade input responsiveness.
+	if enc == "libx264" {
+		if fps > 60 {
+			fps = 60
+		}
+		if opts.CPUCount > 0 && outW*outH >= 1_800_000 {
+			if opts.CPUCount <= 2 && fps > 30 {
+				fps = 30
+			} else if opts.CPUCount <= 4 && fps > 45 {
+				fps = 45
+			}
+		}
 	}
 	if !useHEVC {
 		fps = ClampH264Level52FPS(outW, outH, fps)

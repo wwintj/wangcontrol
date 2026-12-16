@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 )
 
@@ -59,6 +60,9 @@ func NewDirectX11Stream(opts DirectX11Options) (*DirectX11Stream, error) {
 		return nil, fmt.Errorf("ffmpeg path missing")
 	}
 
+	if opts.CPUCount <= 0 {
+		opts.CPUCount = runtime.NumCPU()
+	}
 	spec, err := buildX11GrabArgs(opts, enc, useHEVC)
 	if err != nil {
 		return nil, err

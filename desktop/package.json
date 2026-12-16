@@ -1,7 +1,7 @@
 {
   "name": "wangcontrol-desktop",
   "productName": "WangControl",
-  "version": "1.6.33",
+  "version": "1.6.34",
   "description": "WANG Control - Private full-privilege cross-platform remote desktop controller for macOS, Windows, Ubuntu & Android",
   "author": "WANG Control",
   "main": "dist-electron/main.cjs",
