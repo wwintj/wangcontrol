@@ -79,10 +79,11 @@ type linuxInjector struct {
 	xdgRuntimeDir string
 	desktopUID    uint32
 	desktopGID    uint32
-	xtestReady    bool
-	waylandMode   bool
-	lastProbeAt   time.Time
-	clipHelper    *x11ClipboardHelper
+	xtestReady     bool
+	waylandMode    bool
+	lastProbeAt    time.Time
+	lastXTestCheck time.Time
+	clipHelper     *x11ClipboardHelper
 	uinputPtr     *os.File // Separate pure absolute pointer/tablet device for libinput compatibility
 	uinputKbd     *os.File // Separate pure keyboard device for libinput compatibility
 	pressed       map[uint16]bool
@@ -285,11 +286,14 @@ func (l *linuxInjector) resetX11Locked() {
 	l.xtestReady = false
 	l.displayName = ""
 	l.xauthPath = ""
+	l.lastProbeAt = time.Time{}
+	l.lastXTestCheck = time.Time{}
 }
 
 func (l *linuxInjector) ensureX11() error {
 	// Throttle /proc + X11 probes so 60Hz mouse movement never blocks on filesystem scans.
-	if !l.lastProbeAt.IsZero() && time.Since(l.lastProbeAt) < 3*time.Second {
+	probeInterval := desktopEnvProbeInterval(l.conn != nil && l.xtestReady, l.waylandMode, l.desktopUID)
+	if !l.lastProbeAt.IsZero() && time.Since(l.lastProbeAt) < probeInterval {
 		return nil
 	}
 	l.lastProbeAt = time.Now()
@@ -439,6 +443,14 @@ func syncUInput(f *os.File) bool {
 	return writeUInputEvent(f, evSyn, synReport, 0)
 }
 
+func (l *linuxInjector) sendXTestAsync(typ byte, detail byte, root xproto.Window, rx, ry int16) bool {
+	if l.conn == nil || !l.xtestReady {
+		return false
+	}
+	xtest.FakeInput(l.conn, typ, detail, 0, root, rx, ry, 0)
+	return true
+}
+
 func (l *linuxInjector) sendXTestChecked(typ byte, detail byte, root xproto.Window, rx, ry int16) bool {
 	if l.conn == nil || !l.xtestReady {
 		return false
@@ -452,7 +464,44 @@ func (l *linuxInjector) sendXTestChecked(typ byte, detail byte, root xproto.Wind
 		l.resetX11Locked()
 		return false
 	}
+	l.lastXTestCheck = time.Now()
 	return true
+}
+
+// sendXTestMove uses fire-and-forget async XTestFakeInput for high-frequency pointer motion
+// (eliminating synchronous GetInputFocus X11 round-trip stalls on every cursor move), while
+// running a lightweight health check once every 5s so an Xorg/GDM restart reconnects seamlessly.
+func (l *linuxInjector) sendXTestMove(px, py int16) bool {
+	if !shouldSyncCheckXTestMove(l.lastXTestCheck, time.Now()) {
+		return l.sendXTestAsync(xproto.MotionNotify, 0, l.root, px, py)
+	}
+	if l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) {
+		return true
+	}
+	_ = l.ensureX11()
+	if l.conn != nil && l.xtestReady && !l.waylandMode {
+		return l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py)
+	}
+	return false
+}
+
+// sendXTestClick relies on X11 strict FIFO ordering so MotionNotify executes asynchronously right
+// before the checked ButtonPress/ButtonRelease (halving X11 sync round-trips per click).
+func (l *linuxInjector) sendXTestClick(px, py int16, press bool, btn byte) bool {
+	typ := byte(xproto.ButtonRelease)
+	if press {
+		typ = byte(xproto.ButtonPress)
+	}
+	if l.sendXTestAsync(xproto.MotionNotify, 0, l.root, px, py) &&
+		l.sendXTestChecked(typ, btn, xproto.WindowNone, 0, 0) {
+		return true
+	}
+	_ = l.ensureX11()
+	if l.conn != nil && l.xtestReady && !l.waylandMode {
+		return l.sendXTestAsync(xproto.MotionNotify, 0, l.root, px, py) &&
+			l.sendXTestChecked(typ, btn, xproto.WindowNone, 0, 0)
+	}
+	return false
 }
 
 func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo) error {
@@ -485,7 +534,7 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 
 	switch ev.Kind {
 	case "mouse_move":
-		if !(useXTest && l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py)) {
+		if !(useXTest && l.sendXTestMove(px, py)) {
 			l.ensureUInputLocked()
 			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
 			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
@@ -493,9 +542,7 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 		}
 
 	case "mouse_down":
-		if !(useXTest &&
-			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
-			l.sendXTestChecked(xproto.ButtonPress, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0)) {
+		if !(useXTest && l.sendXTestClick(px, py, true, x11MouseButton(ev.Button))) {
 			l.ensureUInputLocked()
 			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
 			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)
@@ -504,9 +551,7 @@ func (l *linuxInjector) Handle(ev protocol.InputEvent, disp protocol.DisplayInfo
 		}
 
 	case "mouse_up":
-		if !(useXTest &&
-			l.sendXTestChecked(xproto.MotionNotify, 0, l.root, px, py) &&
-			l.sendXTestChecked(xproto.ButtonRelease, x11MouseButton(ev.Button), xproto.WindowNone, 0, 0)) {
+		if !(useXTest && l.sendXTestClick(px, py, false, x11MouseButton(ev.Button))) {
 			l.ensureUInputLocked()
 			writeUInputEvent(l.uinputPtr, evAbs, absX, absPosX)
 			writeUInputEvent(l.uinputPtr, evAbs, absY, absPosY)

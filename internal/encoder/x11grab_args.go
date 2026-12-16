@@ -112,6 +112,7 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 	}
 	args = append(args,
 		"-fflags", "nobuffer",
+		"-thread_queue_size", "64",
 		"-f", "x11grab",
 		"-draw_mouse", "1",
 		"-framerate", strconv.Itoa(fps),

@@ -316,6 +316,7 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 	}
 	cmdStr := join(spec.Args)
 	for _, want := range []string{
+		"-thread_queue_size 64",
 		"-f x11grab",
 		"-draw_mouse 1",
 		"-framerate 60",
