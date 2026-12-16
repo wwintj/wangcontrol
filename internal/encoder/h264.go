@@ -3,13 +3,16 @@ package encoder
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +35,8 @@ var (
 	cachedVAAPIRC     = map[string]string{}
 	cachedVAAPIScale  bool
 	vaapiScaleProbed  bool
+	cachedKMSGrabCard string
+	kmsGrabProbed     bool
 )
 
 // tailBuffer keeps the last N bytes written to it (thread-safe) for capturing FFmpeg stderr diagnostics.
@@ -170,6 +175,8 @@ func ResetProbeCache() {
 	cachedVAAPIRC = map[string]string{}
 	vaapiScaleProbed = false
 	cachedVAAPIScale = false
+	kmsGrabProbed = false
+	cachedKMSGrabCard = ""
 	probeMu.Unlock()
 }
 
@@ -552,6 +559,91 @@ func ProbeVAAPIScale() bool {
 	hideConsoleWindow(cmd)
 	cachedVAAPIScale = cmd.Run() == nil
 	return cachedVAAPIScale
+}
+
+// DisableKMSGrab marks kmsgrab unavailable for this process so subsequent restarts cleanly fall back to x11grab.
+func DisableKMSGrab() {
+	probeMu.Lock()
+	kmsGrabProbed = true
+	cachedKMSGrabCard = ""
+	probeMu.Unlock()
+}
+
+// ProbeKMSGrab detects whether Linux DRM/KMS zero-copy capture (`kmsgrab` -> `hwmap=derive_device=vaapi`
+// -> `scale_vaapi` -> `h264_vaapi`/`hevc_vaapi`) can read the active GPU scanout plane directly inside VRAM,
+// bypassing Xorg XShmGetImage / glamor GPU-to-CPU readback and hwupload entirely.
+//
+// Because kmsgrab reads only the DRM primary plane (not the DRM hardware cursor overlay), it is only
+// enabled automatically when Xorg SWcursor is verified configured (so the cursor is composited into the
+// primary plane) or explicitly requested via WANGCONTROL_KMSGRAB=1.
+func ProbeKMSGrab() (bool, string) {
+	if runtime.GOOS != "linux" {
+		return false, ""
+	}
+	if os.Geteuid() != 0 {
+		return false, ""
+	}
+	envFlag := strings.TrimSpace(os.Getenv("WANGCONTROL_KMSGRAB"))
+	if envFlag == "0" || strings.EqualFold(envFlag, "false") {
+		return false, ""
+	}
+	ok, enc := ProbeH264()
+	if !ok || (enc != "h264_vaapi" && enc != "hevc_vaapi") {
+		return false, ""
+	}
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	if kmsGrabProbed {
+		return cachedKMSGrabCard != "", cachedKMSGrabCard
+	}
+	kmsGrabProbed = true
+	if cachedFFmpeg == "" {
+		return false, ""
+	}
+	forceOn := envFlag == "1" || strings.EqualFold(envFlag, "true")
+	if !forceOn && !hasXorgSWCursorConfig() {
+		return false, ""
+	}
+	cards, err := filepath.Glob("/dev/dri/card*")
+	if err != nil || len(cards) == 0 {
+		return false, ""
+	}
+	sort.Strings(cards)
+	rcMode := cachedVAAPIRC[enc]
+	if rcMode == "" {
+		rcMode = "VBR"
+	}
+	for _, card := range cards {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		args := []string{
+			"-hide_banner", "-loglevel", "error",
+			"-device", card,
+			"-fflags", "nobuffer",
+			"-f", "kmsgrab",
+			"-framerate", "30",
+			"-i", "-",
+			"-frames:v", "1",
+			"-an",
+			"-vf", "hwmap=derive_device=vaapi,scale_vaapi=format=nv12",
+			"-c:v", enc,
+			"-bf", "0",
+		}
+		if !strings.EqualFold(rcMode, "CQP") {
+			args = append(args, "-b:v", "2000k", "-maxrate", "2666k", "-bufsize", "1000k")
+		}
+		args = append(args, vaapiRCArgs(rcMode, 2000)...)
+		args = append(args, "-f", "null", "-")
+		cmd := exec.CommandContext(ctx, cachedFFmpeg, args...)
+		hideConsoleWindow(cmd)
+		runErr := cmd.Run()
+		cancel()
+		if runErr == nil {
+			cachedKMSGrabCard = card
+			log.Printf("[encoder] verified zero-copy kmsgrab on %s (%s, rc=%s, SWcursor=true)", card, enc, rcMode)
+			return true, card
+		}
+	}
+	return false, ""
 }
 
 func testEncoder(ffmpegPath, enc string) bool {

@@ -2,12 +2,15 @@ package encoder
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
 
-// DirectX11Options configures a Linux FFmpeg x11grab (X11 MIT-SHM shared-memory) direct capture
-// + encode pipeline, bypassing Go XGetImage Unix-socket copies and raw RGBA stdin pipes.
+// DirectX11Options configures a Linux FFmpeg x11grab (X11 MIT-SHM shared-memory) or zero-copy kmsgrab
+// direct capture + encode pipeline, bypassing Go XGetImage Unix-socket copies and raw RGBA stdin pipes.
 type DirectX11Options struct {
 	Display          string
 	XAuth            string
@@ -21,6 +24,7 @@ type DirectX11Options struct {
 	FPS              int
 	BitrateKbps      int
 	PreferHEVC       bool
+	SingleDisplay    bool   // True when host has a single active X11 display at (0,0), eligible for zero-copy kmsgrab
 	CPUCount         int    // Optional host logical CPU count (0 = unconstrained) for software libx264 pacing on small VMs
 	VAAPIRCMode      string // Verified VAAPI rate control mode ("VBR", "CQP", "CBR"); empty defaults to "VBR"
 	UseVAAPIScale    bool   // Offload BGR0 -> NV12 color conversion & scaling to GPU scale_vaapi VPP hardware
@@ -112,7 +116,6 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 	}
 	args = append(args,
 		"-fflags", "nobuffer",
-		"-thread_queue_size", "64",
 		"-f", "x11grab",
 		"-draw_mouse", "1",
 		"-framerate", strconv.Itoa(fps),
@@ -190,6 +193,154 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 		FPS:         fps,
 		BitrateKbps: bitrate,
 	}, nil
+}
+
+// buildKMSGrabArgs constructs a true zero-copy Linux DRM/KMS -> VAAPI FFmpeg pipeline
+// (`kmsgrab` -> `hwmap=derive_device=vaapi` -> `scale_vaapi` -> `h264_vaapi`/`hevc_vaapi`),
+// keeping frames 100% inside GPU VRAM with zero Xorg XShmGetImage / glamor readback contention.
+func buildKMSGrabArgs(opts DirectX11Options, cardPath, enc string, useHEVC bool) (x11GrabSpec, error) {
+	card := strings.TrimSpace(cardPath)
+	if card == "" {
+		return x11GrabSpec{}, fmt.Errorf("missing DRM card device path")
+	}
+	if opts.SrcWidth < 64 || opts.SrcHeight < 64 {
+		return x11GrabSpec{}, fmt.Errorf("invalid KMS capture size %dx%d", opts.SrcWidth, opts.SrcHeight)
+	}
+	if enc != "h264_vaapi" && enc != "hevc_vaapi" {
+		return x11GrabSpec{}, fmt.Errorf("kmsgrab requires VAAPI encoder, got %q", enc)
+	}
+
+	outW := opts.DstWidth
+	outH := opts.DstHeight
+	if outW <= 0 || outH <= 0 {
+		outW = opts.SrcWidth
+		outH = opts.SrcHeight
+	}
+	outW &= ^1
+	outH &= ^1
+	if outW < 64 || outH < 64 {
+		return x11GrabSpec{}, fmt.Errorf("invalid output size %dx%d", outW, outH)
+	}
+	needScale := outW != opts.SrcWidth || outH != opts.SrcHeight
+
+	fps := opts.FPS
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 144 {
+		fps = 144
+	}
+	if monHz := NormalizeMonitorRefreshHz(opts.MonitorRefreshHz); monHz >= 30 && fps > monHz {
+		fps = monHz
+	}
+	if !useHEVC {
+		fps = ClampH264Level52FPS(outW, outH, fps)
+	}
+
+	bitrate := opts.BitrateKbps
+	if bitrate <= 0 {
+		bitrate = 10000
+	}
+	bufSize := bitrate / 2
+	if bufSize < 1000 {
+		bufSize = bitrate
+	}
+
+	vf := "hwmap=derive_device=vaapi,scale_vaapi=format=nv12"
+	if needScale {
+		vf = fmt.Sprintf("hwmap=derive_device=vaapi,scale_vaapi=w=%d:h=%d:format=nv12", outW, outH)
+	}
+
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-device", card,
+		"-fflags", "nobuffer",
+		"-f", "kmsgrab",
+		"-framerate", strconv.Itoa(fps),
+		"-i", "-",
+		"-an",
+		"-vf", vf,
+		"-c:v", enc,
+		"-colorspace", "bt709",
+		"-color_primaries", "bt709",
+		"-color_trc", "bt709",
+		"-g", strconv.Itoa(fps * 2),
+		"-bf", "0",
+	}
+	if !strings.EqualFold(strings.TrimSpace(opts.VAAPIRCMode), "CQP") {
+		args = append(args,
+			"-b:v", fmt.Sprintf("%dk", bitrate),
+			"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
+			"-bufsize", fmt.Sprintf("%dk", bufSize),
+		)
+	}
+	args = append(args, vaapiRCArgs(opts.VAAPIRCMode, bitrate)...)
+	outFmt := "h264"
+	if useHEVC {
+		outFmt = "hevc"
+	}
+	args = append(args, "-flush_packets", "1", "-f", outFmt, "pipe:1")
+
+	return x11GrabSpec{
+		Args:        args,
+		OutWidth:    outW,
+		OutHeight:   outH,
+		FPS:         fps,
+		BitrateKbps: bitrate,
+	}, nil
+}
+
+// hasXorgSWCursorConfig reports whether Xorg configuration explicitly enables SWcursor so the
+// mouse pointer is rendered into the DRM primary plane (making zero-copy kmsgrab cursor-visible).
+func hasXorgSWCursorConfig() bool {
+	var paths []string
+	if matches, err := filepath.Glob("/etc/X11/xorg.conf.d/*.conf"); err == nil {
+		sort.Strings(matches)
+		paths = append(paths, matches...)
+	}
+	paths = append(paths, "/etc/X11/xorg.conf")
+	return hasXorgSWCursorConfigInPaths(paths)
+}
+
+func hasXorgSWCursorConfigInPaths(paths []string) bool {
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if parseXorgSWCursorContent(string(data)) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseXorgSWCursorContent(content string) bool {
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = strings.TrimSpace(line[:idx])
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		if !strings.EqualFold(fields[0], "Option") {
+			continue
+		}
+		key := strings.Trim(fields[1], `"'`)
+		val := strings.Trim(fields[2], `"'`)
+		if strings.EqualFold(key, "SWcursor") {
+			switch strings.ToLower(val) {
+			case "on", "true", "yes", "1":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // mergeX11Env returns a copy of base environment variables with DISPLAY and XAUTHORITY

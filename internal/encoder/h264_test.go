@@ -316,7 +316,6 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 	}
 	cmdStr := join(spec.Args)
 	for _, want := range []string{
-		"-thread_queue_size 64",
 		"-f x11grab",
 		"-draw_mouse 1",
 		"-framerate 60",
@@ -331,6 +330,10 @@ func TestBuildX11GrabArgsAndEnv(t *testing.T) {
 		if !strings.Contains(cmdStr, want) {
 			t.Fatalf("libx264 args missing %q:\n%s", want, cmdStr)
 		}
+	}
+
+	if strings.Contains(cmdStr, "-thread_queue_size 64") {
+		t.Fatalf("x11grab must not buffer 64 frames in thread_queue_size: %s", cmdStr)
 	}
 
 	// 2. Scaled 4K -> 1080p libx264 uses fast_bilinear scale filter in FFmpeg C/SIMD
@@ -491,5 +494,85 @@ func TestSelectH264Level(t *testing.T) {
 		if got := SelectH264Level(tc.w, tc.h, tc.fps); got != tc.want {
 			t.Fatalf("SelectH264Level(%d,%d,%d) = %q, want %q", tc.w, tc.h, tc.fps, got, tc.want)
 		}
+	}
+}
+
+func TestBuildKMSGrabArgsAndSWCursorParser(t *testing.T) {
+	join := func(s []string) string { return strings.Join(s, " ") }
+
+	// 1. Native 1920x1200 VAAPI VBR zero-copy kmsgrab
+	spec, err := buildKMSGrabArgs(DirectX11Options{
+		SrcWidth:         1920,
+		SrcHeight:        1200,
+		MonitorRefreshHz: 60,
+		FPS:              60,
+		BitrateKbps:      5000,
+		VAAPIRCMode:      "VBR",
+		SingleDisplay:    true,
+	}, "/dev/dri/card1", "h264_vaapi", false)
+	if err != nil {
+		t.Fatalf("buildKMSGrabArgs native failed: %v", err)
+	}
+	cmdStr := join(spec.Args)
+	for _, want := range []string{
+		"-device /dev/dri/card1",
+		"-f kmsgrab",
+		"-framerate 60",
+		"-i -",
+		"-vf hwmap=derive_device=vaapi,scale_vaapi=format=nv12",
+		"-c:v h264_vaapi",
+		"-rc_mode VBR",
+		"-f h264 pipe:1",
+	} {
+		if !strings.Contains(cmdStr, want) {
+			t.Fatalf("kmsgrab native args missing %q:\n%s", want, cmdStr)
+		}
+	}
+
+	// 2. Scaled 1920x1200 -> 1280x800 CQP zero-copy kmsgrab
+	scaled, err := buildKMSGrabArgs(DirectX11Options{
+		SrcWidth:    1920,
+		SrcHeight:   1200,
+		DstWidth:    1280,
+		DstHeight:   800,
+		FPS:         30,
+		BitrateKbps: 1500,
+		VAAPIRCMode: "CQP",
+	}, "/dev/dri/card1", "h264_vaapi", false)
+	if err != nil {
+		t.Fatalf("buildKMSGrabArgs scaled failed: %v", err)
+	}
+	scaledStr := join(scaled.Args)
+	if !strings.Contains(scaledStr, "-vf hwmap=derive_device=vaapi,scale_vaapi=w=1280:h=800:format=nv12") ||
+		!strings.Contains(scaledStr, "-rc_mode CQP -qp 29") ||
+		strings.Contains(scaledStr, "-b:v") {
+		t.Fatalf("unexpected kmsgrab scaled CQP args: %s", scaledStr)
+	}
+
+	// 3. Rejects non-VAAPI encoders cleanly
+	if _, err := buildKMSGrabArgs(DirectX11Options{SrcWidth: 1920, SrcHeight: 1080}, "/dev/dri/card1", "libx264", false); err == nil {
+		t.Fatalf("expected error for non-VAAPI kmsgrab encoder")
+	}
+
+	// 4. Xorg SWcursor config parser
+	swOn := `
+Section "OutputClass"
+    Identifier "Intel GVT-g Software Cursor"
+    MatchDriver "i915"
+    Driver "modesetting"
+    Option "SWcursor" "on"
+EndSection
+`
+	if !parseXorgSWCursorContent(swOn) {
+		t.Fatalf("expected SWcursor on to parse true")
+	}
+	swCommented := `
+Section "OutputClass"
+    # Option "SWcursor" "true"
+    Option "SWcursor" "off"
+EndSection
+`
+	if parseXorgSWCursorContent(swCommented) {
+		t.Fatalf("expected commented/off SWcursor to parse false")
 	}
 }

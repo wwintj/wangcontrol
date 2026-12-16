@@ -5,16 +5,17 @@ package encoder
 import (
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"runtime"
 	"sync"
 )
 
-// DirectX11Stream wraps a persistent Linux FFmpeg x11grab (MIT-SHM shared-memory) -> H.264/HEVC stream.
-// Compared to per-frame Go xproto.GetImage + RGBA stdin pipe, x11grab reads X11 MIT-SHM shared memory
-// directly inside FFmpeg's C/SIMD pipeline and encodes with VAAPI/NVENC/QSV or multi-slice libx264,
-// eliminating Unix-socket copies, Go GC churn, and rawvideo pipe serialization.
+// DirectX11Stream wraps a persistent Linux FFmpeg x11grab (MIT-SHM) or zero-copy kmsgrab -> H.264/HEVC stream.
+// Compared to per-frame Go xproto.GetImage + RGBA stdin pipe, x11grab/kmsgrab captures directly inside
+// FFmpeg's C/VAAPI pipeline and encodes with VAAPI/NVENC/QSV or multi-slice libx264, eliminating Unix-socket
+// copies, Go GC churn, and rawvideo pipe serialization.
 type DirectX11Stream struct {
 	width       int
 	height      int
@@ -22,6 +23,7 @@ type DirectX11Stream struct {
 	bitrateKbps int
 	encoderName string
 	hevc        bool
+	kmsGrab     bool
 
 	cmd     *exec.Cmd
 	stdout  io.ReadCloser
@@ -60,6 +62,9 @@ func NewDirectX11Stream(opts DirectX11Options) (*DirectX11Stream, error) {
 		return nil, fmt.Errorf("ffmpeg path missing")
 	}
 
+	var spec x11GrabSpec
+	var err error
+	useKMS := false
 	if opts.CPUCount <= 0 {
 		opts.CPUCount = runtime.NumCPU()
 	}
@@ -67,13 +72,25 @@ func NewDirectX11Stream(opts DirectX11Options) (*DirectX11Stream, error) {
 		if opts.VAAPIRCMode == "" {
 			opts.VAAPIRCMode = getVAAPIRCMode(enc)
 		}
-		if !opts.UseVAAPIScale {
+		if opts.SingleDisplay {
+			if kmsOK, card := ProbeKMSGrab(); kmsOK && card != "" {
+				if kmsSpec, kmsErr := buildKMSGrabArgs(opts, card, enc, useHEVC); kmsErr == nil {
+					spec = kmsSpec
+					useKMS = true
+					log.Printf("[encoder] zero-copy kmsgrab active on %s -> %s (%dx%d@%dfps, rc=%s)",
+						card, enc, kmsSpec.OutWidth, kmsSpec.OutHeight, kmsSpec.FPS, opts.VAAPIRCMode)
+				}
+			}
+		}
+		if !useKMS && !opts.UseVAAPIScale {
 			opts.UseVAAPIScale = ProbeVAAPIScale()
 		}
 	}
-	spec, err := buildX11GrabArgs(opts, enc, useHEVC)
-	if err != nil {
-		return nil, err
+	if !useKMS {
+		spec, err = buildX11GrabArgs(opts, enc, useHEVC)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	cmd := exec.Command(ffPath, spec.Args...)
@@ -97,10 +114,11 @@ func NewDirectX11Stream(opts DirectX11Options) (*DirectX11Stream, error) {
 		bitrateKbps: spec.BitrateKbps,
 		encoderName: enc,
 		hevc:        useHEVC,
+		kmsGrab:     useKMS,
 		cmd:         cmd,
 		stdout:      stdout,
 		stderr:      stderrTail,
-		outCh:       make(chan H264Unit, 16),
+		outCh:       make(chan H264Unit, 4),
 		closeCh:     make(chan struct{}),
 	}
 	go readAnnexBLoop(s.stdout, s.outCh, s.closeCh, useHEVC)
@@ -112,6 +130,7 @@ func (s *DirectX11Stream) Height() int             { return s.height }
 func (s *DirectX11Stream) FPS() int                { return s.fps }
 func (s *DirectX11Stream) Encoder() string         { return s.encoderName }
 func (s *DirectX11Stream) IsHEVC() bool            { return s.hevc }
+func (s *DirectX11Stream) IsKMSGrab() bool         { return s.kmsGrab }
 func (s *DirectX11Stream) Frames() <-chan H264Unit { return s.outCh }
 func (s *DirectX11Stream) StderrTail() string {
 	if s.stderr == nil {

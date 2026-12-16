@@ -89,6 +89,7 @@ func (b *LocalBackend) StreamVideo(
 		FPS:              maxFPS,
 		BitrateKbps:      bitrateKbps,
 		PreferHEVC:       preferHEVC,
+		SingleDisplay:    len(disps) == 1 && disp.X == 0 && disp.Y == 0,
 	})
 	if err != nil {
 		return err
@@ -137,12 +138,18 @@ func (b *LocalBackend) StreamVideo(
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-firstTimer.C:
+				if stream.IsKMSGrab() {
+					encoder.DisableKMSGrab()
+				}
 				if tail := stream.StderrTail(); tail != "" {
 					return fmt.Errorf("x11grab initial keyframe timeout: %s", tail)
 				}
 				return fmt.Errorf("x11grab initial keyframe timeout")
 			case unit, ok := <-stream.Frames():
 				if !ok {
+					if stream.IsKMSGrab() {
+						encoder.DisableKMSGrab()
+					}
 					if tail := stream.StderrTail(); tail != "" {
 						return fmt.Errorf("x11grab exited before first frame: %s", tail)
 					}
