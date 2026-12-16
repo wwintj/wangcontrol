@@ -111,6 +111,18 @@ export interface MainTunnelEvent {
   binary?: Uint8Array;
 }
 
+export interface MainWebuiAuthRequest {
+  reqId: string;
+  url: string;
+  target: string;
+  ruleId: string;
+  realm: string;
+  scheme: string;
+  isRetry: boolean;
+  hadSavedCred: boolean;
+  savedUsername?: string;
+}
+
 declare global {
   interface Window {
     wangcontrol?: {
@@ -177,12 +189,23 @@ declare global {
         ruleId: string;
         target: string;
         preferredLocalPort?: number;
+        proto?: 'http' | 'https' | 'tcp';
+        rewriteHost?: boolean;
       }) => Promise<{ ok: boolean; localPort?: number; error?: string }>;
       tunnelReady?: (streamId: number, ok: boolean) => void;
       tunnelWrite?: (streamId: number, data: Uint8Array) => void;
       tunnelCloseStream?: (streamId: number) => void;
       tunnelStop?: (ruleId: string) => Promise<{ ok: boolean }>;
       onTunnelEvent?: (listener: (ev: MainTunnelEvent) => void) => () => void;
+      onWebuiAuthRequest?: (listener: (req: MainWebuiAuthRequest) => void) => () => void;
+      respondWebuiAuth?: (resp: {
+        reqId: string;
+        canceled?: boolean;
+        username?: string;
+        password?: string;
+        remember?: boolean;
+      }) => Promise<{ ok: boolean }>;
+      clearWebuiAuth?: (opts: { deviceId?: string; ruleId?: string; target?: string }) => Promise<{ ok: boolean }>;
       openLocalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       openExternalUrl?: (url: string) => Promise<{ ok: boolean; error?: string }>;
       getHostname?: () => Promise<string>;

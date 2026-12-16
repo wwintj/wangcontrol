@@ -97,6 +97,8 @@ contextBridge.exposeInMainWorld('wangcontrol', {
     ruleId: string;
     target: string;
     preferredLocalPort?: number;
+    proto?: 'http' | 'https' | 'tcp';
+    rewriteHost?: boolean;
   }): Promise<{ ok: boolean; localPort?: number; error?: string }> =>
     ipcRenderer.invoke('wangcontrol:tunnel-listen', opts),
   tunnelReady: (streamId: number, ok: boolean): void => {
@@ -117,6 +119,22 @@ contextBridge.exposeInMainWorld('wangcontrol', {
       ipcRenderer.removeListener('wangcontrol:tunnel-event', handler);
     };
   },
+  onWebuiAuthRequest: (listener: (req: unknown) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => listener(payload);
+    ipcRenderer.on('wangcontrol:webui-auth-request', handler);
+    return () => {
+      ipcRenderer.removeListener('wangcontrol:webui-auth-request', handler);
+    };
+  },
+  respondWebuiAuth: (resp: {
+    reqId: string;
+    canceled?: boolean;
+    username?: string;
+    password?: string;
+    remember?: boolean;
+  }): Promise<{ ok: boolean }> => ipcRenderer.invoke('wangcontrol:webui-auth-respond', resp),
+  clearWebuiAuth: (opts: { deviceId?: string; ruleId?: string; target?: string }): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('wangcontrol:webui-auth-clear', opts),
   openLocalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('wangcontrol:open-local-url', url),
   openExternalUrl: (url: string): Promise<{ ok: boolean; error?: string }> =>

@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Globe,
   Home,
+  KeyRound,
   Lock,
   Network,
   RefreshCw,
@@ -191,6 +192,28 @@ export const EmbeddedWebView: React.FC<EmbeddedWebViewProps> = ({
         )}
 
         <div className="embedded-web-actions">
+          {webSession && window.wangcontrol?.clearWebuiAuth && (
+            <button
+              type="button"
+              className="btn btn-sm btn-icon"
+              onClick={async () => {
+                await window.wangcontrol?.clearWebuiAuth?.({
+                  deviceId: device.id,
+                  ruleId: `${device.id}::${webSession.ruleId}`,
+                  target: webSession.target,
+                });
+                if (useElectronWebview) {
+                  wvRef.current?.reload?.();
+                } else if (iframeRef.current) {
+                  iframeRef.current.src = webSession.localUrl;
+                }
+              }}
+              title="清除此内网网页已记住的账号密码并重新认证"
+              aria-label="清除已保存的网页凭据"
+            >
+              <KeyRound size={12} />
+            </button>
+          )}
           {webSession && (
             <button
               type="button"

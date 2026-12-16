@@ -60,6 +60,7 @@ import { RemoteWorkspace } from './components/RemoteWorkspace';
 import { FleetDashboard } from './components/FleetDashboard';
 import { VpsProviderModal } from './components/VpsProviderModal';
 import { QrPairingModal } from './components/QrPairingModal';
+import { WebuiAuthModal } from './components/WebuiAuthModal';
 import { mergePairingIntoSettings, MobilePairingPayload } from './lib/pairing';
 import { isAndroidNative, isCoarsePointerDevice, isNarrowViewport, isPhoneShellViewport } from './lib/platform';
 import { isVersionOlder } from './lib/version';
@@ -3423,6 +3424,8 @@ export const App: React.FC = () => {
           />
         );
       })()}
+
+      <WebuiAuthModal />
     </div>
   );
 };

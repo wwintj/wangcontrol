@@ -29,6 +29,8 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.view.Window;
+import android.webkit.HttpAuthHandler;
+import android.webkit.WebViewDatabase;
 import androidx.annotation.NonNull;
 import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
@@ -72,6 +74,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -89,7 +92,7 @@ import org.json.JSONObject;
 public class WangControlNativePlugin extends Plugin {
 
     private static final String DEFAULT_GITHUB_REPO = "wwintj/wangcontrol";
-    private static final String FALLBACK_VERSION = "1.6.37";
+    private static final String FALLBACK_VERSION = "1.6.38";
     private static final String VAULT_PREFS = "wangcontrol_vault_secrets";
     private static final String KEYSTORE_ALIAS = "wangcontrol_vault_aes_key";
 
@@ -123,9 +126,15 @@ public class WangControlNativePlugin extends Plugin {
     private final AtomicInteger nextDownloadId = new AtomicInteger(1);
     private final ConcurrentHashMap<Integer, DownloadHandle> downloads = new ConcurrentHashMap<>();
 
+    private static volatile WangControlNativePlugin activeInstance;
+
     private final AtomicInteger nextTunnelStreamId = new AtomicInteger(1);
     private final ConcurrentHashMap<String, TunnelServerEntry> tunnelServers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Integer, TunnelStreamEntry> tunnelStreams = new ConcurrentHashMap<>();
+
+    private final AtomicInteger nextWebuiAuthSeq = new AtomicInteger(1);
+    private final ConcurrentHashMap<String, PendingWebuiAuth> pendingWebuiAuths = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AuthAttemptRecord> recentWebuiAuthAttempts = new ConcurrentHashMap<>();
 
     private static final class LocalSubnet {
         final String iface;
@@ -155,18 +164,62 @@ public class WangControlNativePlugin extends Plugin {
         }
     }
 
+    private static final class PendingWebuiAuth {
+        final HttpAuthHandler handler;
+        final String storageKey;
+        final String fallbackStorageKey;
+        final String attemptKey;
+
+        PendingWebuiAuth(
+            HttpAuthHandler handler,
+            String storageKey,
+            String fallbackStorageKey,
+            String attemptKey
+        ) {
+            this.handler = handler;
+            this.storageKey = storageKey;
+            this.fallbackStorageKey = fallbackStorageKey;
+            this.attemptKey = attemptKey;
+        }
+    }
+
+    private static final class AuthAttemptRecord {
+        final long atMs;
+        final boolean usedSaved;
+        final String username;
+
+        AuthAttemptRecord(long atMs, boolean usedSaved, String username) {
+            this.atMs = atMs;
+            this.usedSaved = usedSaved;
+            this.username = username;
+        }
+    }
+
     private static final class TunnelServerEntry {
         final String ruleId;
         final String target;
         final ServerSocket server;
         final int localPort;
+        final String proto;
+        final boolean rewriteHost;
+        final long createdAtMs;
         volatile boolean stopped = false;
 
-        TunnelServerEntry(String ruleId, String target, ServerSocket server, int localPort) {
+        TunnelServerEntry(
+            String ruleId,
+            String target,
+            ServerSocket server,
+            int localPort,
+            String proto,
+            boolean rewriteHost
+        ) {
             this.ruleId = ruleId;
             this.target = target;
             this.server = server;
             this.localPort = localPort;
+            this.proto = proto;
+            this.rewriteHost = rewriteHost;
+            this.createdAtMs = System.currentTimeMillis();
         }
     }
 
@@ -174,26 +227,58 @@ public class WangControlNativePlugin extends Plugin {
         final int streamId;
         final String ruleId;
         final Socket socket;
+        final boolean rewriteHttp;
+        final String remoteHost;
+        final String target;
+        final int localPort;
         final CountDownLatch readyLatch = new CountDownLatch(1);
         volatile boolean readyOk = false;
         volatile boolean closed = false;
+        boolean resHeadDone = false;
+        ByteArrayOutputStream resHeadBuf;
 
-        TunnelStreamEntry(int streamId, String ruleId, Socket socket) {
+        TunnelStreamEntry(
+            int streamId,
+            String ruleId,
+            Socket socket,
+            boolean rewriteHttp,
+            String remoteHost,
+            String target,
+            int localPort
+        ) {
             this.streamId = streamId;
             this.ruleId = ruleId;
             this.socket = socket;
+            this.rewriteHttp = rewriteHttp;
+            this.remoteHost = remoteHost;
+            this.target = target;
+            this.localPort = localPort;
         }
     }
 
     @Override
     public void load() {
         super.load();
+        activeInstance = this;
         registerNetworkMonitor();
     }
 
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        for (String reqId : new ArrayList<>(pendingWebuiAuths.keySet())) {
+            PendingWebuiAuth p = pendingWebuiAuths.remove(reqId);
+            if (p != null) {
+                mainHandler.post(() -> {
+                    try {
+                        p.handler.cancel();
+                    } catch (Exception ignored) {}
+                });
+            }
+        }
         unregisterNetworkMonitor();
         for (String ruleId : new ArrayList<>(tunnelServers.keySet())) {
             stopTunnelRuleInternal(ruleId);
@@ -1038,11 +1123,147 @@ public class WangControlNativePlugin extends Plugin {
         }
     }
 
+    private static String formatRemoteHostHeader(String target, String proto) {
+        String clean = target != null ? target.trim() : "";
+        if ("http".equalsIgnoreCase(proto) && clean.endsWith(":80") && clean.indexOf(':') == clean.lastIndexOf(':')) {
+            return clean.substring(0, clean.length() - 3);
+        }
+        if ("https".equalsIgnoreCase(proto) && clean.endsWith(":443") && clean.indexOf(':') == clean.lastIndexOf(':')) {
+            return clean.substring(0, clean.length() - 4);
+        }
+        return clean;
+    }
+
+    private static int indexOfHeaderEnd(byte[] data, int len) {
+        for (int i = 0; i + 3 < len; i++) {
+            if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static byte[] rewriteHttp1RequestBytes(byte[] raw, String remoteHost, int localPort) {
+        int sep = indexOfHeaderEnd(raw, raw.length);
+        if (sep < 0) return raw;
+        String head = new String(raw, 0, sep, StandardCharsets.ISO_8859_1);
+        String[] lines = head.split("\r\n", -1);
+        if (lines.length == 0 || !lines[0].matches("(?i)^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\\s+\\S+\\s+HTTP/1\\.[01]$")) {
+            return raw;
+        }
+        Pattern loOrigin = Pattern.compile("(?i)^https?://127\\.0\\.0\\.1:" + localPort + "(?=[/?#]|$)");
+        boolean isUpgrade = false;
+        boolean hasHost = false;
+        boolean hasConn = false;
+        List<String> out = new ArrayList<>(lines.length + 2);
+        out.add(lines[0]);
+        for (int i = 1; i < lines.length; i++) {
+            String line = lines[i];
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                out.add(line);
+                continue;
+            }
+            String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+            String val = line.substring(colon + 1).trim();
+            if ("upgrade".equals(name)) {
+                isUpgrade = true;
+                out.add(line);
+            } else if ("host".equals(name)) {
+                out.add("Host: " + remoteHost);
+                hasHost = true;
+            } else if ("origin".equals(name)) {
+                out.add("Origin: " + loOrigin.matcher(val).replaceFirst("http://" + remoteHost));
+            } else if ("referer".equals(name)) {
+                out.add("Referer: " + loOrigin.matcher(val).replaceFirst("http://" + remoteHost));
+            } else if ("connection".equals(name)) {
+                hasConn = true;
+                out.add(line);
+            } else {
+                out.add(line);
+            }
+        }
+        if (!hasHost) {
+            out.add(1, "Host: " + remoteHost);
+        }
+        if (!isUpgrade) {
+            if (hasConn) {
+                for (int i = 1; i < out.size(); i++) {
+                    String line = out.get(i);
+                    int colon = line.indexOf(':');
+                    if (colon > 0 && "connection".equalsIgnoreCase(line.substring(0, colon).trim())) {
+                        out.set(i, "Connection: close");
+                    }
+                }
+            } else {
+                out.add("Connection: close");
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < out.size(); i++) {
+            if (i > 0) sb.append("\r\n");
+            sb.append(out.get(i));
+        }
+        sb.append("\r\n\r\n");
+        byte[] newHead = sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+        int bodyOffset = sep + 4;
+        if (bodyOffset >= raw.length) return newHead;
+        byte[] combined = new byte[newHead.length + (raw.length - bodyOffset)];
+        System.arraycopy(newHead, 0, combined, 0, newHead.length);
+        System.arraycopy(raw, bodyOffset, combined, newHead.length, raw.length - bodyOffset);
+        return combined;
+    }
+
+    private static byte[] rewriteHttp1ResponseBytes(byte[] raw, String remoteHost, String target, int localPort) {
+        int sep = indexOfHeaderEnd(raw, raw.length);
+        if (sep < 0) return raw;
+        String head = new String(raw, 0, sep, StandardCharsets.ISO_8859_1);
+        String[] lines = head.split("\r\n", -1);
+        if (lines.length == 0 || !lines[0].matches("(?i)^HTTP/1\\.[01]\\s+\\d{3}.*$")) {
+            return raw;
+        }
+        String p1 = Pattern.quote(remoteHost);
+        String p2 = target != null && !target.equals(remoteHost) ? "|" + Pattern.quote(target) : "";
+        Pattern remOrigin = Pattern.compile("(?i)^https?://(?:" + p1 + p2 + ")(?=[/?#]|$)");
+        boolean changed = false;
+        for (int i = 1; i < lines.length; i++) {
+            int colon = lines[i].indexOf(':');
+            if (colon <= 0) continue;
+            if ("location".equalsIgnoreCase(lines[i].substring(0, colon).trim())) {
+                String val = lines[i].substring(colon + 1).trim();
+                String nextVal = remOrigin.matcher(val).replaceFirst("http://127.0.0.1:" + localPort);
+                if (!nextVal.equals(val)) {
+                    lines[i] = "Location: " + nextVal;
+                    changed = true;
+                }
+            }
+        }
+        if (!changed) return raw;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) sb.append("\r\n");
+            sb.append(lines[i]);
+        }
+        sb.append("\r\n\r\n");
+        byte[] newHead = sb.toString().getBytes(StandardCharsets.ISO_8859_1);
+        int bodyOffset = sep + 4;
+        if (bodyOffset >= raw.length) return newHead;
+        byte[] combined = new byte[newHead.length + (raw.length - bodyOffset)];
+        System.arraycopy(newHead, 0, combined, 0, newHead.length);
+        System.arraycopy(raw, bodyOffset, combined, newHead.length, raw.length - bodyOffset);
+        return combined;
+    }
+
     @PluginMethod
     public void tunnelListen(PluginCall call) {
         final String ruleId = call.getString("ruleId", "").trim();
         final String target = call.getString("target", "").trim();
         final int pref = call.getInt("preferredLocalPort", 0);
+        final String rawProto = call.getString("proto", "http");
+        final String proto = "https".equalsIgnoreCase(rawProto)
+            ? "https"
+            : ("tcp".equalsIgnoreCase(rawProto) ? "tcp" : "http");
+        final boolean rewriteHost = Boolean.TRUE.equals(call.getBoolean("rewriteHost", false)) && !"tcp".equals(proto);
 
         if (ruleId.isEmpty() || target.isEmpty()) {
             JSObject err = new JSObject();
@@ -1068,7 +1289,7 @@ public class WangControlNativePlugin extends Plugin {
                     }
                 }
                 int boundPort = ss.getLocalPort();
-                TunnelServerEntry entry = new TunnelServerEntry(ruleId, target, ss, boundPort);
+                TunnelServerEntry entry = new TunnelServerEntry(ruleId, target, ss, boundPort, proto, rewriteHost);
                 tunnelServers.put(ruleId, entry);
 
                 final ServerSocket acceptServer = ss;
@@ -1100,7 +1321,17 @@ public class WangControlNativePlugin extends Plugin {
                     sock.setTcpNoDelay(true);
                 } catch (Exception ignored) {}
                 int streamId = nextTunnelStreamId.getAndIncrement();
-                TunnelStreamEntry st = new TunnelStreamEntry(streamId, entry.ruleId, sock);
+                boolean rewriteHttp = entry.rewriteHost && "http".equalsIgnoreCase(entry.proto);
+                String remoteHost = rewriteHttp ? formatRemoteHostHeader(entry.target, "http") : "";
+                TunnelStreamEntry st = new TunnelStreamEntry(
+                    streamId,
+                    entry.ruleId,
+                    sock,
+                    rewriteHttp,
+                    remoteHost,
+                    entry.target,
+                    entry.localPort
+                );
                 tunnelStreams.put(streamId, st);
 
                 JSObject openEv = new JSObject();
@@ -1117,6 +1348,20 @@ public class WangControlNativePlugin extends Plugin {
         }
     }
 
+    private void emitTunnelDataChunks(TunnelStreamEntry st, byte[] data, int len) {
+        int maxChunk = 32 * 1024;
+        for (int off = 0; off < len; off += maxChunk) {
+            int subLen = Math.min(maxChunk, len - off);
+            String b64 = Base64.encodeToString(data, off, subLen, Base64.NO_WRAP);
+            JSObject dataEv = new JSObject();
+            dataEv.put("type", "data");
+            dataEv.put("ruleId", st.ruleId);
+            dataEv.put("streamId", st.streamId);
+            dataEv.put("dataBase64", b64);
+            notifyListeners("tunnelEvent", dataEv);
+        }
+    }
+
     private void tunnelReadLoop(TunnelStreamEntry st) {
         try {
             boolean awaited = st.readyLatch.await(15, TimeUnit.SECONDS);
@@ -1125,15 +1370,30 @@ public class WangControlNativePlugin extends Plugin {
             }
             InputStream in = st.socket.getInputStream();
             byte[] buf = new byte[32 * 1024];
+            boolean reqHeadDone = !st.rewriteHttp;
+            ByteArrayOutputStream reqHeadBuf = reqHeadDone ? null : new ByteArrayOutputStream(2048);
             int n;
             while (!st.closed && (n = in.read(buf)) > 0) {
-                String b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP);
-                JSObject dataEv = new JSObject();
-                dataEv.put("type", "data");
-                dataEv.put("ruleId", st.ruleId);
-                dataEv.put("streamId", st.streamId);
-                dataEv.put("dataBase64", b64);
-                notifyListeners("tunnelEvent", dataEv);
+                if (!reqHeadDone && reqHeadBuf != null) {
+                    reqHeadBuf.write(buf, 0, n);
+                    byte[] acc = reqHeadBuf.toByteArray();
+                    if (indexOfHeaderEnd(acc, acc.length) >= 0) {
+                        reqHeadDone = true;
+                        reqHeadBuf = null;
+                        byte[] rewritten = rewriteHttp1RequestBytes(acc, st.remoteHost, st.localPort);
+                        emitTunnelDataChunks(st, rewritten, rewritten.length);
+                    } else if (acc.length > 64 * 1024) {
+                        reqHeadDone = true;
+                        reqHeadBuf = null;
+                        emitTunnelDataChunks(st, acc, acc.length);
+                    }
+                    continue;
+                }
+                emitTunnelDataChunks(st, buf, n);
+            }
+            if (!reqHeadDone && reqHeadBuf != null && reqHeadBuf.size() > 0 && !st.closed) {
+                byte[] leftover = reqHeadBuf.toByteArray();
+                emitTunnelDataChunks(st, leftover, leftover.length);
             }
         } catch (Exception ignored) {
             // socket closed or peer reset
@@ -1182,6 +1442,26 @@ public class WangControlNativePlugin extends Plugin {
             try {
                 byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
                 OutputStream os = st.socket.getOutputStream();
+                if (st.rewriteHttp && !st.resHeadDone) {
+                    if (st.resHeadBuf == null) {
+                        st.resHeadBuf = new ByteArrayOutputStream(2048);
+                    }
+                    st.resHeadBuf.write(bytes);
+                    byte[] acc = st.resHeadBuf.toByteArray();
+                    if (indexOfHeaderEnd(acc, acc.length) >= 0) {
+                        st.resHeadDone = true;
+                        st.resHeadBuf = null;
+                        byte[] rewritten = rewriteHttp1ResponseBytes(acc, st.remoteHost, st.target, st.localPort);
+                        os.write(rewritten);
+                        os.flush();
+                    } else if (acc.length > 64 * 1024) {
+                        st.resHeadDone = true;
+                        st.resHeadBuf = null;
+                        os.write(acc);
+                        os.flush();
+                    }
+                    return;
+                }
                 os.write(bytes);
                 os.flush();
             } catch (Exception ignored) {
@@ -1197,15 +1477,26 @@ public class WangControlNativePlugin extends Plugin {
 
     @PluginMethod
     public void tunnelCloseStream(PluginCall call) {
-        int streamId = call.getInt("streamId", -1);
-        TunnelStreamEntry st = tunnelStreams.remove(streamId);
-        if (st != null) {
-            st.closed = true;
-            st.readyLatch.countDown();
-            try {
-                st.socket.close();
-            } catch (Exception ignored) {}
-        }
+        final int streamId = call.getInt("streamId", -1);
+        tunnelWritePool.execute(() -> {
+            TunnelStreamEntry st = tunnelStreams.remove(streamId);
+            if (st != null) {
+                if (st.rewriteHttp && !st.resHeadDone && st.resHeadBuf != null && st.resHeadBuf.size() > 0 && !st.socket.isClosed()) {
+                    try {
+                        OutputStream os = st.socket.getOutputStream();
+                        os.write(st.resHeadBuf.toByteArray());
+                        os.flush();
+                    } catch (Exception ignored) {}
+                    st.resHeadDone = true;
+                    st.resHeadBuf = null;
+                }
+                st.closed = true;
+                st.readyLatch.countDown();
+                try {
+                    st.socket.close();
+                } catch (Exception ignored) {}
+            }
+        });
         call.resolve();
     }
 
@@ -1278,18 +1569,9 @@ public class WangControlNativePlugin extends Plugin {
         return kg.generateKey();
     }
 
-    @PluginMethod
-    public void vaultSecretSet(PluginCall call) {
-        String key = call.getString("key", "").trim();
-        String value = call.getString("value", "");
-        JSObject ret = new JSObject();
+    private boolean vaultSecretSetInternal(String key, String value) {
         Context ctx = getContext();
-        if (ctx == null || key.isEmpty()) {
-            ret.put("ok", false);
-            ret.put("error", "无效的密钥键名");
-            call.resolve(ret);
-            return;
-        }
+        if (ctx == null || key == null || key.trim().isEmpty()) return false;
         SharedPreferences sp = ctx.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
         try {
             SecretKey sk = getOrCreateVaultKey();
@@ -1300,37 +1582,21 @@ public class WangControlNativePlugin extends Plugin {
             String stored = "enc:" +
                 Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
                 Base64.encodeToString(ct, Base64.NO_WRAP);
-            sp.edit().putString(key, stored).apply();
-            ret.put("ok", true);
-            ret.put("encrypted", true);
-            call.resolve(ret);
+            sp.edit().putString(key.trim(), stored).apply();
+            return true;
         } catch (Exception ksErr) {
-            // Graceful fallback to MODE_PRIVATE app-sandbox preferences on quirky OEM Keystores
             String stored = "plain:" + Base64.encodeToString(value.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-            sp.edit().putString(key, stored).apply();
-            ret.put("ok", true);
-            ret.put("encrypted", false);
-            call.resolve(ret);
+            sp.edit().putString(key.trim(), stored).apply();
+            return false;
         }
     }
 
-    @PluginMethod
-    public void vaultSecretGet(PluginCall call) {
-        String key = call.getString("key", "").trim();
-        JSObject ret = new JSObject();
+    private String vaultSecretGetInternal(String key) {
         Context ctx = getContext();
-        if (ctx == null || key.isEmpty()) {
-            ret.put("value", "");
-            call.resolve(ret);
-            return;
-        }
+        if (ctx == null || key == null || key.trim().isEmpty()) return "";
         SharedPreferences sp = ctx.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE);
-        String stored = sp.getString(key, "");
-        if (stored == null || stored.isEmpty()) {
-            ret.put("value", "");
-            call.resolve(ret);
-            return;
-        }
+        String stored = sp.getString(key.trim(), "");
+        if (stored == null || stored.isEmpty()) return "";
         try {
             if (stored.startsWith("enc:")) {
                 String[] parts = stored.split(":", 3);
@@ -1341,27 +1607,234 @@ public class WangControlNativePlugin extends Plugin {
                     Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                     cipher.init(Cipher.DECRYPT_MODE, sk, new GCMParameterSpec(128, iv));
                     byte[] plain = cipher.doFinal(ct);
-                    ret.put("value", new String(plain, StandardCharsets.UTF_8));
-                    call.resolve(ret);
-                    return;
+                    return new String(plain, StandardCharsets.UTF_8);
                 }
             } else if (stored.startsWith("plain:")) {
                 byte[] plain = Base64.decode(stored.substring(6), Base64.NO_WRAP);
-                ret.put("value", new String(plain, StandardCharsets.UTF_8));
-                call.resolve(ret);
-                return;
+                return new String(plain, StandardCharsets.UTF_8);
             }
         } catch (Exception ignored) {}
-        ret.put("value", "");
+        return "";
+    }
+
+    private void vaultSecretDelInternal(String key) {
+        Context ctx = getContext();
+        if (ctx != null && key != null && !key.trim().isEmpty()) {
+            ctx.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).edit().remove(key.trim()).apply();
+        }
+    }
+
+    @PluginMethod
+    public void vaultSecretSet(PluginCall call) {
+        String key = call.getString("key", "").trim();
+        String value = call.getString("value", "");
+        JSObject ret = new JSObject();
+        if (getContext() == null || key.isEmpty()) {
+            ret.put("ok", false);
+            ret.put("error", "无效的密钥键名");
+            call.resolve(ret);
+            return;
+        }
+        boolean encrypted = vaultSecretSetInternal(key, value);
+        ret.put("ok", true);
+        ret.put("encrypted", encrypted);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void vaultSecretGet(PluginCall call) {
+        String key = call.getString("key", "").trim();
+        JSObject ret = new JSObject();
+        ret.put("value", vaultSecretGetInternal(key));
         call.resolve(ret);
     }
 
     @PluginMethod
     public void vaultSecretDel(PluginCall call) {
         String key = call.getString("key", "").trim();
+        vaultSecretDelInternal(key);
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    // =========================================================================
+    // Android WebView HTTP Basic / Digest Authentication (127.0.0.1 Tunnels)
+    // =========================================================================
+
+    private TunnelServerEntry resolveTunnelForAuthHost(String host) {
+        int port = -1;
+        if (host != null) {
+            int idx = host.lastIndexOf(':');
+            if (idx > 0 && idx + 1 < host.length()) {
+                try {
+                    port = Integer.parseInt(host.substring(idx + 1).trim());
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        if (port > 0) {
+            for (TunnelServerEntry e : tunnelServers.values()) {
+                if (e.localPort == port) return e;
+            }
+        }
+        TunnelServerEntry newest = null;
+        for (TunnelServerEntry e : tunnelServers.values()) {
+            if ("tcp".equalsIgnoreCase(e.proto)) continue;
+            if (newest == null || e.createdAtMs > newest.createdAtMs) {
+                newest = e;
+            }
+        }
+        return newest;
+    }
+
+    public static boolean handleWebViewHttpAuth(HttpAuthHandler handler, String host, String realm) {
+        WangControlNativePlugin inst = activeInstance;
+        if (inst == null || handler == null) return false;
+        return inst.handleWebViewHttpAuthInternal(handler, host, realm);
+    }
+
+    private boolean handleWebViewHttpAuthInternal(HttpAuthHandler handler, String host, String realm) {
+        TunnelServerEntry srv = resolveTunnelForAuthHost(host);
+        String ruleId = srv != null ? srv.ruleId : "";
+        String target = srv != null ? srv.target : (host != null ? host : "127.0.0.1");
+        String safeRealm = realm != null ? realm : "";
+        String urlStr = srv != null
+            ? (srv.proto + "://127.0.0.1:" + srv.localPort + "/")
+            : ("http://" + (host != null ? host : "127.0.0.1") + "/");
+        String storageKey = !ruleId.isEmpty()
+            ? ("webui_auth::" + ruleId)
+            : ("webui_auth::target::" + target.toLowerCase(Locale.ROOT));
+        String fallbackKey = "webui_auth::target::" + target.toLowerCase(Locale.ROOT);
+        String attemptKey = (srv != null ? String.valueOf(srv.localPort) : (host != null ? host : "")) + "::" + safeRealm;
+
+        AuthAttemptRecord prev = recentWebuiAuthAttempts.get(attemptKey);
+        boolean isImmediateRetry = prev != null && (System.currentTimeMillis() - prev.atMs < 8000L);
+
+        String savedRaw = vaultSecretGetInternal(storageKey);
+        if (savedRaw.isEmpty() && !fallbackKey.equals(storageKey)) {
+            savedRaw = vaultSecretGetInternal(fallbackKey);
+        }
+        String savedUser = "";
+        String savedPass = "";
+        boolean hasSaved = false;
+        if (!savedRaw.isEmpty()) {
+            try {
+                JSONObject obj = new JSONObject(savedRaw);
+                if (obj.has("u") && obj.has("p")) {
+                    savedUser = obj.optString("u", "");
+                    savedPass = obj.optString("p", "");
+                    hasSaved = true;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        if (hasSaved && !isImmediateRetry) {
+            final String u = savedUser;
+            final String p = savedPass;
+            recentWebuiAuthAttempts.put(attemptKey, new AuthAttemptRecord(System.currentTimeMillis(), true, u));
+            mainHandler.post(() -> {
+                try {
+                    handler.proceed(u, p);
+                } catch (Exception ignored) {}
+            });
+            return true;
+        }
+
+        boolean hadSavedCred = false;
+        String prefillUser = prev != null ? prev.username : savedUser;
+        if (isImmediateRetry && prev != null && prev.usedSaved) {
+            hadSavedCred = true;
+            vaultSecretDelInternal(storageKey);
+            if (!fallbackKey.equals(storageKey)) {
+                vaultSecretDelInternal(fallbackKey);
+            }
+        }
+
+        String reqId = "auth-and-" + System.currentTimeMillis() + "-" + nextWebuiAuthSeq.getAndIncrement();
+        pendingWebuiAuths.put(reqId, new PendingWebuiAuth(handler, storageKey, fallbackKey, attemptKey));
+
+        JSObject ev = new JSObject();
+        ev.put("reqId", reqId);
+        ev.put("url", urlStr);
+        ev.put("target", target);
+        ev.put("ruleId", ruleId);
+        ev.put("realm", safeRealm);
+        ev.put("scheme", "basic");
+        ev.put("isRetry", isImmediateRetry);
+        ev.put("hadSavedCred", hadSavedCred);
+        ev.put("savedUsername", prefillUser != null ? prefillUser : "");
+        notifyListeners("webuiAuthRequest", ev);
+        return true;
+    }
+
+    @PluginMethod
+    public void respondWebuiAuth(PluginCall call) {
+        String reqId = call.getString("reqId", "");
+        boolean canceled = Boolean.TRUE.equals(call.getBoolean("canceled", false));
+        String username = call.getString("username", "");
+        String password = call.getString("password", "");
+        boolean remember = Boolean.TRUE.equals(call.getBoolean("remember", false));
+
+        PendingWebuiAuth pending = pendingWebuiAuths.remove(reqId);
+        JSObject ret = new JSObject();
+        if (pending == null) {
+            ret.put("ok", false);
+            call.resolve(ret);
+            return;
+        }
+        if (canceled) {
+            recentWebuiAuthAttempts.remove(pending.attemptKey);
+            mainHandler.post(() -> {
+                try {
+                    pending.handler.cancel();
+                } catch (Exception ignored) {}
+            });
+            ret.put("ok", true);
+            call.resolve(ret);
+            return;
+        }
+        if (remember && pending.storageKey != null && !pending.storageKey.isEmpty()) {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("u", username != null ? username : "");
+                obj.put("p", password != null ? password : "");
+                vaultSecretSetInternal(pending.storageKey, obj.toString());
+            } catch (Exception ignored) {}
+        }
+        final String u = username != null ? username : "";
+        final String p = password != null ? password : "";
+        recentWebuiAuthAttempts.put(pending.attemptKey, new AuthAttemptRecord(System.currentTimeMillis(), false, u));
+        mainHandler.post(() -> {
+            try {
+                pending.handler.proceed(u, p);
+            } catch (Exception ignored) {}
+        });
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearWebuiAuth(PluginCall call) {
+        String deviceId = call.getString("deviceId", "").trim();
+        String ruleId = call.getString("ruleId", "").trim();
+        String target = call.getString("target", "").trim().toLowerCase(Locale.ROOT);
+        if (!ruleId.isEmpty()) {
+            vaultSecretDelInternal("webui_auth::" + ruleId);
+            if (!deviceId.isEmpty() && !ruleId.startsWith(deviceId + "::")) {
+                vaultSecretDelInternal("webui_auth::" + deviceId + "::" + ruleId);
+            }
+        }
+        if (!target.isEmpty()) {
+            vaultSecretDelInternal("webui_auth::target::" + target);
+        }
+        recentWebuiAuthAttempts.clear();
         Context ctx = getContext();
-        if (ctx != null && !key.isEmpty()) {
-            ctx.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE).edit().remove(key).apply();
+        if (ctx != null) {
+            mainHandler.post(() -> {
+                try {
+                    WebViewDatabase.getInstance(ctx).clearHttpAuthUsernamePassword();
+                } catch (Exception ignored) {}
+            });
         }
         JSObject ret = new JSObject();
         ret.put("ok", true);

@@ -67,13 +67,251 @@ let nextSocketId = 1;
 
 const tunnelServers = new Map<
   string,
-  { server: net.Server; target: string; localPort: number; sender: Electron.WebContents }
+  {
+    server: net.Server;
+    target: string;
+    localPort: number;
+    proto: 'http' | 'https' | 'tcp';
+    rewriteHost: boolean;
+    sender: Electron.WebContents;
+  }
 >();
+
+interface TunnelHttpRewriteState {
+  remoteHost: string;
+  target: string;
+  localPort: number;
+  reqDone: boolean;
+  reqChunks: Buffer[];
+  reqBytes: number;
+  resDone: boolean;
+  resChunks: Buffer[];
+  resBytes: number;
+}
+
 const tunnelStreams = new Map<
   number,
-  { socket: net.Socket; ruleId: string; sender: Electron.WebContents }
+  { socket: net.Socket; ruleId: string; sender: Electron.WebContents; httpRewrite?: TunnelHttpRewriteState }
 >();
 let nextTunnelStreamId = 1;
+
+interface PendingWebuiAuth {
+  callback: (username?: string, password?: string) => void;
+  storageKey: string;
+  fallbackStorageKey: string;
+  attemptKey: string;
+  webContentsId: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingWebuiAuths = new Map<string, PendingWebuiAuth>();
+const recentWebuiAuthAttempts = new Map<string, { at: number; usedSaved: boolean; username: string }>();
+let nextWebuiAuthSeq = 1;
+const wiredWebuiSessions = new WeakSet<Electron.Session>();
+
+function cancelAllPendingWebuiAuths(webContentsId?: number) {
+  for (const [reqId, entry] of pendingWebuiAuths.entries()) {
+    if (webContentsId !== undefined && entry.webContentsId !== webContentsId) continue;
+    pendingWebuiAuths.delete(reqId);
+    clearTimeout(entry.timer);
+    try {
+      entry.callback();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function findTunnelByLocalPort(port: number): {
+  ruleId: string;
+  target: string;
+  localPort: number;
+  proto: 'http' | 'https' | 'tcp';
+  rewriteHost: boolean;
+} | null {
+  for (const [ruleId, srv] of tunnelServers.entries()) {
+    if (srv.localPort === port) {
+      return {
+        ruleId,
+        target: srv.target,
+        localPort: srv.localPort,
+        proto: srv.proto,
+        rewriteHost: srv.rewriteHost,
+      };
+    }
+  }
+  return null;
+}
+
+function formatRemoteHostHeader(target: string, proto: string): string {
+  const clean = target.trim();
+  if (proto === 'http' && clean.endsWith(':80') && clean.indexOf(':') === clean.lastIndexOf(':')) {
+    return clean.slice(0, -3);
+  }
+  if (proto === 'https' && clean.endsWith(':443') && clean.indexOf(':') === clean.lastIndexOf(':')) {
+    return clean.slice(0, -4);
+  }
+  return clean;
+}
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function rewriteHttp1RequestBuffer(buf: Buffer, remoteHost: string, localPort: number): Buffer {
+  const sepIdx = buf.indexOf('\r\n\r\n');
+  if (sepIdx < 0) return buf;
+  const headStr = buf.subarray(0, sepIdx).toString('latin1');
+  const lines = headStr.split('\r\n');
+  if (lines.length === 0 || !/^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+\S+\s+HTTP\/1\.[01]$/i.test(lines[0])) {
+    return buf;
+  }
+  const loopbackOriginRe = new RegExp(`^https?:\\/\\/127\\.0\\.0\\.1:${localPort}(?=[/?#]|$)`, 'i');
+  let isUpgrade = false;
+  let hasHost = false;
+  let hasConn = false;
+  for (let i = 1; i < lines.length; i++) {
+    const colon = lines[i].indexOf(':');
+    if (colon <= 0) continue;
+    const name = lines[i].slice(0, colon).trim().toLowerCase();
+    const val = lines[i].slice(colon + 1).trim();
+    if (name === 'upgrade') {
+      isUpgrade = true;
+    } else if (name === 'host') {
+      lines[i] = `Host: ${remoteHost}`;
+      hasHost = true;
+    } else if (name === 'origin') {
+      lines[i] = `Origin: ${val.replace(loopbackOriginRe, `http://${remoteHost}`)}`;
+    } else if (name === 'referer') {
+      lines[i] = `Referer: ${val.replace(loopbackOriginRe, `http://${remoteHost}`)}`;
+    } else if (name === 'connection') {
+      hasConn = true;
+    }
+  }
+  if (!hasHost) {
+    lines.splice(1, 0, `Host: ${remoteHost}`);
+  }
+  if (!isUpgrade) {
+    if (hasConn) {
+      for (let i = 1; i < lines.length; i++) {
+        const colon = lines[i].indexOf(':');
+        if (colon > 0 && lines[i].slice(0, colon).trim().toLowerCase() === 'connection') {
+          lines[i] = 'Connection: close';
+        }
+      }
+    } else {
+      lines.push('Connection: close');
+    }
+  }
+  const newHead = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
+  return sepIdx + 4 < buf.length ? Buffer.concat([newHead, buf.subarray(sepIdx + 4)]) : newHead;
+}
+
+function rewriteHttp1ResponseBuffer(buf: Buffer, remoteHost: string, target: string, localPort: number): Buffer {
+  const sepIdx = buf.indexOf('\r\n\r\n');
+  if (sepIdx < 0) return buf;
+  const headStr = buf.subarray(0, sepIdx).toString('latin1');
+  const lines = headStr.split('\r\n');
+  if (lines.length === 0 || !/^HTTP\/1\.[01]\s+\d{3}/i.test(lines[0])) {
+    return buf;
+  }
+  const hostVariants = Array.from(new Set([remoteHost, target].filter(Boolean))).map(escapeRegexLiteral);
+  if (hostVariants.length === 0) return buf;
+  const remoteOriginRe = new RegExp(`^https?:\\/\\/(?:${hostVariants.join('|')})(?=[/?#]|$)`, 'i');
+  let changed = false;
+  for (let i = 1; i < lines.length; i++) {
+    const colon = lines[i].indexOf(':');
+    if (colon <= 0) continue;
+    const name = lines[i].slice(0, colon).trim().toLowerCase();
+    if (name === 'location') {
+      const val = lines[i].slice(colon + 1).trim();
+      const nextVal = val.replace(remoteOriginRe, `http://127.0.0.1:${localPort}`);
+      if (nextVal !== val) {
+        lines[i] = `Location: ${nextVal}`;
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return buf;
+  const newHead = Buffer.from(lines.join('\r\n') + '\r\n\r\n', 'latin1');
+  return sepIdx + 4 < buf.length ? Buffer.concat([newHead, buf.subarray(sepIdx + 4)]) : newHead;
+}
+
+function ensureWebuiSessionHooks(sess: Electron.Session): void {
+  void sess.setProxy({ mode: 'direct' }).catch(() => {});
+  if (wiredWebuiSessions.has(sess)) return;
+  wiredWebuiSessions.add(sess);
+
+  // For HTTPS tunnels with rewriteHost enabled, rewrite Host/Origin/Referer & Location above TLS.
+  // (HTTP tunnels with rewriteHost are rewritten directly on the local loopback socket so external browsers also benefit.)
+  sess.webRequest.onBeforeSendHeaders(
+    { urls: ['https://127.0.0.1:*/*'] },
+    (details, callback) => {
+      try {
+        const parsed = new URL(details.url);
+        const port = parseInt(parsed.port || '443', 10);
+        const srv = findTunnelByLocalPort(port);
+        if (!srv || !srv.rewriteHost || srv.proto !== 'https') {
+          callback({});
+          return;
+        }
+        const remoteHost = formatRemoteHostHeader(srv.target, 'https');
+        const loopbackOriginRe = new RegExp(`^https?:\\/\\/127\\.0\\.0\\.1:${port}(?=[/?#]|$)`, 'i');
+        const headers = { ...details.requestHeaders };
+        headers['Host'] = remoteHost;
+        for (const k of Object.keys(headers)) {
+          const low = k.toLowerCase();
+          if (low === 'host' && k !== 'Host') {
+            delete headers[k];
+          } else if (low === 'origin' && typeof headers[k] === 'string') {
+            headers[k] = headers[k].replace(loopbackOriginRe, `https://${remoteHost}`);
+          } else if (low === 'referer' && typeof headers[k] === 'string') {
+            headers[k] = headers[k].replace(loopbackOriginRe, `https://${remoteHost}`);
+          }
+        }
+        callback({ requestHeaders: headers });
+      } catch {
+        callback({});
+      }
+    }
+  );
+
+  sess.webRequest.onHeadersReceived(
+    { urls: ['https://127.0.0.1:*/*'] },
+    (details, callback) => {
+      try {
+        const parsed = new URL(details.url);
+        const port = parseInt(parsed.port || '443', 10);
+        const srv = findTunnelByLocalPort(port);
+        if (!srv || !srv.rewriteHost || srv.proto !== 'https' || !details.responseHeaders) {
+          callback({});
+          return;
+        }
+        const remoteHost = formatRemoteHostHeader(srv.target, 'https');
+        const hostVariants = Array.from(new Set([remoteHost, srv.target].filter(Boolean))).map(escapeRegexLiteral);
+        if (hostVariants.length === 0) {
+          callback({});
+          return;
+        }
+        const remoteOriginRe = new RegExp(`^https?:\\/\\/(?:${hostVariants.join('|')})(?=[/?#]|$)`, 'i');
+        const headers = { ...details.responseHeaders };
+        let changed = false;
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === 'location' && Array.isArray(headers[k])) {
+            const nextArr = headers[k].map((v) => v.replace(remoteOriginRe, `https://127.0.0.1:${port}`));
+            if (nextArr.some((v, idx) => v !== headers[k][idx])) {
+              headers[k] = nextArr;
+              changed = true;
+            }
+          }
+        }
+        callback(changed ? { responseHeaders: headers } : {});
+      } catch {
+        callback({});
+      }
+    }
+  );
+}
 
 function stopTunnelRule(ruleId: string) {
   const srv = tunnelServers.get(ruleId);
@@ -167,7 +405,7 @@ function createWindow() {
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
     if (params.partition && params.partition.startsWith('persist:webui-')) {
-      void session.fromPartition(params.partition).setProxy({ mode: 'direct' }).catch(() => {});
+      ensureWebuiSessionHooks(session.fromPartition(params.partition));
     }
     // Only allow loading our own local loopback E2EE tunnel addresses
     if (params.src && !/^https?:\/\/127\.0\.0\.1:\d+(\/.*)?$/i.test(params.src)) {
@@ -200,6 +438,7 @@ function createWindow() {
         // ignore
       }
     }
+    cancelAllPendingWebuiAuths();
     for (const ruleId of Array.from(tunnelServers.keys())) {
       stopTunnelRule(ruleId);
     }
@@ -988,10 +1227,22 @@ app.whenReady().then(() => {
   // (e.g. open friend's Unraid WebUI, iKuai/OpenWrt router, optical modem, or Docker WebUI locally!)
   ipcMain.handle(
     'wangcontrol:tunnel-listen',
-    (ev, opts: { ruleId: string; target: string; preferredLocalPort?: number }) => {
+    (
+      ev,
+      opts: {
+        ruleId: string;
+        target: string;
+        preferredLocalPort?: number;
+        proto?: 'http' | 'https' | 'tcp';
+        rewriteHost?: boolean;
+      }
+    ) => {
       const sender = ev.sender;
       const ruleId = String(opts?.ruleId || '').trim();
       const target = String(opts?.target || '').trim();
+      const proto: 'http' | 'https' | 'tcp' =
+        opts?.proto === 'https' ? 'https' : opts?.proto === 'tcp' ? 'tcp' : 'http';
+      const rewriteHost = Boolean(opts?.rewriteHost) && proto !== 'tcp';
       if (!ruleId || !target) {
         return Promise.resolve({ ok: false, error: '无效的穿透规则参数' });
       }
@@ -999,11 +1250,26 @@ app.whenReady().then(() => {
 
       const bindOnPort = (port: number): Promise<{ ok: boolean; localPort?: number; error?: string }> =>
         new Promise((resolve) => {
+          let boundLocalPort = port;
           const server = net.createServer((sock) => {
             sock.setNoDelay(true);
             sock.pause();
             const streamId = nextTunnelStreamId++;
-            tunnelStreams.set(streamId, { socket: sock, ruleId, sender });
+            const httpRewrite: TunnelHttpRewriteState | undefined =
+              rewriteHost && proto === 'http'
+                ? {
+                    remoteHost: formatRemoteHostHeader(target, 'http'),
+                    target,
+                    localPort: boundLocalPort,
+                    reqDone: false,
+                    reqChunks: [],
+                    reqBytes: 0,
+                    resDone: false,
+                    resChunks: [],
+                    resBytes: 0,
+                  }
+                : undefined;
+            tunnelStreams.set(streamId, { socket: sock, ruleId, sender, httpRewrite });
 
             if (!sender.isDestroyed()) {
               sender.send('wangcontrol:tunnel-event', {
@@ -1014,15 +1280,11 @@ app.whenReady().then(() => {
               });
             }
 
-            sock.on('data', (chunk: Buffer) => {
-              if (sender.isDestroyed()) {
-                sock.destroy();
-                return;
-              }
+            const emitClientBytes = (buf: Buffer) => {
               // Slice into <= 32KB binary frames matching Go tunnel buffer size
               const maxChunk = 32 * 1024;
-              for (let off = 0; off < chunk.length; off += maxChunk) {
-                const sub = chunk.subarray(off, Math.min(off + maxChunk, chunk.length));
+              for (let off = 0; off < buf.length; off += maxChunk) {
+                const sub = buf.subarray(off, Math.min(off + maxChunk, buf.length));
                 const copy = new Uint8Array(sub.byteLength);
                 copy.set(sub);
                 sender.send('wangcontrol:tunnel-event', {
@@ -1032,10 +1294,44 @@ app.whenReady().then(() => {
                   binary: copy,
                 });
               }
+            };
+
+            sock.on('data', (chunk: Buffer) => {
+              if (sender.isDestroyed()) {
+                sock.destroy();
+                return;
+              }
+              if (httpRewrite && !httpRewrite.reqDone) {
+                httpRewrite.reqChunks.push(chunk);
+                httpRewrite.reqBytes += chunk.length;
+                const combined =
+                  httpRewrite.reqChunks.length === 1 ? httpRewrite.reqChunks[0] : Buffer.concat(httpRewrite.reqChunks);
+                if (combined.indexOf('\r\n\r\n') >= 0) {
+                  httpRewrite.reqDone = true;
+                  httpRewrite.reqChunks = [];
+                  httpRewrite.reqBytes = 0;
+                  emitClientBytes(
+                    rewriteHttp1RequestBuffer(combined, httpRewrite.remoteHost, httpRewrite.localPort)
+                  );
+                } else if (httpRewrite.reqBytes > 64 * 1024) {
+                  httpRewrite.reqDone = true;
+                  httpRewrite.reqChunks = [];
+                  httpRewrite.reqBytes = 0;
+                  emitClientBytes(combined);
+                }
+                return;
+              }
+              emitClientBytes(chunk);
             });
 
             const onEnd = () => {
               if (!tunnelStreams.has(streamId)) return;
+              if (httpRewrite && !httpRewrite.reqDone && httpRewrite.reqChunks.length > 0 && !sender.isDestroyed()) {
+                const leftover = Buffer.concat(httpRewrite.reqChunks);
+                httpRewrite.reqDone = true;
+                httpRewrite.reqChunks = [];
+                emitClientBytes(leftover);
+              }
               tunnelStreams.delete(streamId);
               if (!sender.isDestroyed()) {
                 sender.send('wangcontrol:tunnel-event', {
@@ -1064,7 +1360,8 @@ app.whenReady().then(() => {
           server.listen(port, '127.0.0.1', () => {
             const addr = server.address();
             const boundPort = typeof addr === 'object' && addr ? addr.port : port;
-            tunnelServers.set(ruleId, { server, target, localPort: boundPort, sender });
+            boundLocalPort = boundPort;
+            tunnelServers.set(ruleId, { server, target, localPort: boundPort, proto, rewriteHost, sender });
             resolve({ ok: true, localPort: boundPort });
           });
         });
@@ -1096,7 +1393,26 @@ app.whenReady().then(() => {
     const st = tunnelStreams.get(streamId);
     if (!st || st.socket.destroyed) return;
     try {
-      st.socket.write(Buffer.from(data));
+      const buf = Buffer.from(data);
+      const rw = st.httpRewrite;
+      if (rw && !rw.resDone) {
+        rw.resChunks.push(buf);
+        rw.resBytes += buf.length;
+        const combined = rw.resChunks.length === 1 ? rw.resChunks[0] : Buffer.concat(rw.resChunks);
+        if (combined.indexOf('\r\n\r\n') >= 0) {
+          rw.resDone = true;
+          rw.resChunks = [];
+          rw.resBytes = 0;
+          st.socket.write(rewriteHttp1ResponseBuffer(combined, rw.remoteHost, rw.target, rw.localPort));
+        } else if (rw.resBytes > 64 * 1024) {
+          rw.resDone = true;
+          rw.resChunks = [];
+          rw.resBytes = 0;
+          st.socket.write(combined);
+        }
+        return;
+      }
+      st.socket.write(buf);
     } catch {
       // ignore
     }
@@ -1105,6 +1421,15 @@ app.whenReady().then(() => {
   ipcMain.on('wangcontrol:tunnel-close-stream', (_ev, streamId: number) => {
     const st = tunnelStreams.get(streamId);
     if (!st) return;
+    if (st.httpRewrite && !st.httpRewrite.resDone && st.httpRewrite.resChunks.length > 0 && !st.socket.destroyed) {
+      try {
+        st.socket.write(Buffer.concat(st.httpRewrite.resChunks));
+      } catch {
+        // ignore
+      }
+      st.httpRewrite.resDone = true;
+      st.httpRewrite.resChunks = [];
+    }
     tunnelStreams.delete(streamId);
     try {
       st.socket.end();
@@ -1361,6 +1686,177 @@ app.whenReady().then(() => {
       return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   });
+
+  // --- Embedded LAN WebUI HTTP Basic / Digest Authentication (strictly scoped to 127.0.0.1 tunnels) ---
+  const parseStoredWebuiCred = (raw: string): { u: string; p: string } | null => {
+    if (!raw) return null;
+    try {
+      const obj = JSON.parse(raw) as { u?: unknown; p?: unknown };
+      if (typeof obj?.u === 'string' && typeof obj?.p === 'string') {
+        return { u: obj.u, p: obj.p };
+      }
+    } catch {
+      // ignore corrupted record
+    }
+    return null;
+  };
+
+  const isWebuiGuestContents = (wc: Electron.WebContents): boolean => {
+    if (wc.getType() === 'webview') return true;
+    for (const pop of webuiPopups) {
+      if (!pop.isDestroyed() && pop.webContents === wc) return true;
+    }
+    return false;
+  };
+
+  app.on('login', (event, webContents, details, authInfo, callback) => {
+    if (authInfo.isProxy || !isWebuiGuestContents(webContents)) return;
+    const urlStr = details?.url || '';
+    const m = /^https?:\/\/127\.0\.0\.1:(\d+)(\/|$)/i.exec(urlStr);
+    if (!m) return;
+
+    event.preventDefault();
+    const localPort = parseInt(m[1], 10);
+    const srv = findTunnelByLocalPort(localPort);
+    const ruleId = srv?.ruleId || '';
+    const target = srv?.target || `127.0.0.1:${localPort}`;
+    const realm = authInfo.realm || '';
+    const scheme = (authInfo.scheme || 'basic').toLowerCase();
+    const storageKey = ruleId ? `webui_auth::${ruleId}` : `webui_auth::target::${target.toLowerCase()}`;
+    const fallbackStorageKey = `webui_auth::target::${target.toLowerCase()}`;
+    const attemptKey = `${webContents.id}::${localPort}::${realm}`;
+
+    const prev = recentWebuiAuthAttempts.get(attemptKey);
+    const isImmediateRetry = Boolean(prev && Date.now() - prev.at < 8000);
+    const saved =
+      parseStoredWebuiCred(getSecureSecret(storageKey)) ||
+      (fallbackStorageKey !== storageKey ? parseStoredWebuiCred(getSecureSecret(fallbackStorageKey)) : null);
+
+    // Silent auto-login when we have a saved hardware-encrypted credential and it didn't just fail 401
+    if (saved && !isImmediateRetry) {
+      recentWebuiAuthAttempts.set(attemptKey, { at: Date.now(), usedSaved: true, username: saved.u });
+      callback(saved.u, saved.p);
+      return;
+    }
+
+    let hadSavedCred = false;
+    let savedUsername = prev?.username || saved?.u || '';
+    if (isImmediateRetry && prev?.usedSaved) {
+      hadSavedCred = true;
+      delSecureSecret(storageKey);
+      if (fallbackStorageKey !== storageKey) {
+        delSecureSecret(fallbackStorageKey);
+      }
+    }
+
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      callback();
+      return;
+    }
+
+    const reqId = `auth-${Date.now()}-${nextWebuiAuthSeq++}`;
+    const timer = setTimeout(() => {
+      const pending = pendingWebuiAuths.get(reqId);
+      if (pending) {
+        pendingWebuiAuths.delete(reqId);
+        try {
+          pending.callback();
+        } catch {
+          // ignore
+        }
+      }
+    }, 5 * 60 * 1000);
+
+    pendingWebuiAuths.set(reqId, {
+      callback,
+      storageKey,
+      fallbackStorageKey,
+      attemptKey,
+      webContentsId: webContents.id,
+      timer,
+    });
+    webContents.once('destroyed', () => {
+      cancelAllPendingWebuiAuths(webContents.id);
+    });
+
+    mainWindow.webContents.send('wangcontrol:webui-auth-request', {
+      reqId,
+      url: urlStr,
+      target,
+      ruleId,
+      realm,
+      scheme,
+      isRetry: isImmediateRetry,
+      hadSavedCred,
+      savedUsername,
+    });
+  });
+
+  ipcMain.handle(
+    'wangcontrol:webui-auth-respond',
+    (
+      _ev,
+      resp: { reqId: string; canceled?: boolean; username?: string; password?: string; remember?: boolean }
+    ) => {
+      const reqId = String(resp?.reqId || '');
+      const pending = pendingWebuiAuths.get(reqId);
+      if (!pending) return { ok: false };
+      pendingWebuiAuths.delete(reqId);
+      clearTimeout(pending.timer);
+      if (resp?.canceled) {
+        recentWebuiAuthAttempts.delete(pending.attemptKey);
+        try {
+          pending.callback();
+        } catch {
+          // ignore
+        }
+        return { ok: true };
+      }
+      const u = String(resp?.username ?? '');
+      const p = String(resp?.password ?? '');
+      if (resp?.remember && pending.storageKey) {
+        try {
+          setSecureSecret(pending.storageKey, JSON.stringify({ u, p }));
+        } catch {
+          // non-fatal
+        }
+      }
+      recentWebuiAuthAttempts.set(pending.attemptKey, { at: Date.now(), usedSaved: false, username: u });
+      try {
+        pending.callback(u, p);
+      } catch {
+        // ignore
+      }
+      return { ok: true };
+    }
+  );
+
+  ipcMain.handle(
+    'wangcontrol:webui-auth-clear',
+    async (_ev, opts: { deviceId?: string; ruleId?: string; target?: string }) => {
+      const ruleId = String(opts?.ruleId || '').trim();
+      const target = String(opts?.target || '').trim().toLowerCase();
+      const deviceId = String(opts?.deviceId || '').trim();
+      if (ruleId) {
+        delSecureSecret(`webui_auth::${ruleId}`);
+        if (deviceId && !ruleId.startsWith(`${deviceId}::`)) {
+          delSecureSecret(`webui_auth::${deviceId}::${ruleId}`);
+        }
+      }
+      if (target) {
+        delSecureSecret(`webui_auth::target::${target}`);
+      }
+      recentWebuiAuthAttempts.clear();
+      if (deviceId) {
+        try {
+          await session.fromPartition(`persist:webui-${deviceId}`).clearAuthCache();
+        } catch {
+          // ignore
+        }
+      }
+      return { ok: true };
+    }
+  );
 
   // --- Offline .wangvault Export/Import & Local Cloud Folder Auto-Mirror ---
   const MIRROR_FILE_NAME = 'wangcontrol-vault.wangvault';
@@ -2726,7 +3222,7 @@ const isAllowedLoopbackPopupURL = (url: string): boolean =>
   !url || url === 'about:blank' || /^https?:\/\/127\.0\.0\.1:\d+(\/|$)/i.test(url);
 
 function attachWebUIPopupHandlers(contents: Electron.WebContents): void {
-  void contents.session.setProxy({ mode: 'direct' }).catch(() => {});
+  ensureWebuiSessionHooks(contents.session);
   contents.setWindowOpenHandler(({ url }) => {
     if (isAllowedLoopbackPopupURL(url)) {
       // Allow Unraid VM Console (noVNC), Web Terminal (>_), and VM/Docker log popups

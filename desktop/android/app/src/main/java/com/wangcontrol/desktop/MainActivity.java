@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
+import android.webkit.HttpAuthHandler;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -96,6 +97,21 @@ public class MainActivity extends BridgeActivity {
                         if (url != null && LOOPBACK_HTTPS.matcher(url).find()) {
                             handler.proceed();
                             return;
+                        }
+                        handler.cancel();
+                    }
+
+                    @Override
+                    public void onReceivedHttpAuthRequest(
+                        WebView view,
+                        HttpAuthHandler handler,
+                        String host,
+                        String realm
+                    ) {
+                        if (host != null && (host.equals("127.0.0.1") || host.startsWith("127.0.0.1:"))) {
+                            if (WangControlNativePlugin.handleWebViewHttpAuth(handler, host, realm)) {
+                                return;
+                            }
                         }
                         handler.cancel();
                     }

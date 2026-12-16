@@ -26,6 +26,7 @@ export interface SavedTunnelRule {
   host: string;
   port: number;
   proto: 'http' | 'https' | 'tcp';
+  rewriteHost?: boolean;
   shortLabel?: string;
   serviceKind?: string;
 }
@@ -121,6 +122,7 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
   const [formHost, setFormHost] = useState('');
   const [formPort, setFormPort] = useState('80');
   const [formProto, setFormProto] = useState<'http' | 'https' | 'tcp'>('http');
+  const [formRewriteHost, setFormRewriteHost] = useState(false);
 
   const sessionRef = useRef<WangControlSession | null>(session);
   sessionRef.current = session;
@@ -351,7 +353,13 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
         hash = Math.imul(hash, 16777619);
       }
       const preferredLocalPort = 38000 + ((hash >>> 0) % 10000);
-      const res = await window.wangcontrol.tunnelListen({ ruleId: ruleKey, target, preferredLocalPort });
+      const res = await window.wangcontrol.tunnelListen({
+        ruleId: ruleKey,
+        target,
+        preferredLocalPort,
+        proto: rule.proto,
+        rewriteHost: Boolean(rule.rewriteHost) && rule.proto !== 'tcp',
+      });
       if (!res.ok || !res.localPort) {
         const errText = `启动本地监听失败：${res.error || '端口不可用'}`;
         showToast('err', errText);
@@ -545,12 +553,40 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
       host,
       port,
       proto: formProto,
+      rewriteHost: formProto !== 'tcp' && formRewriteHost,
     };
     const next = [rule, ...savedRules];
     setSavedRules(next);
     saveRulesForDevice(device.id, next);
     setFormLabel('');
     await startTunnel(rule, formProto !== 'tcp' ? 'embedded' : 'none');
+  };
+
+  const handleToggleRewriteHost = async (rule: SavedTunnelRule) => {
+    if (rule.id.startsWith('preset-') || rule.proto === 'tcp') return;
+    const nextRewrite = !rule.rewriteHost;
+    const updatedRule: SavedTunnelRule = { ...rule, rewriteHost: nextRewrite };
+    const next = savedRules.map((r) => (r.id === rule.id ? updatedRule : r));
+    setSavedRules(next);
+    saveRulesForDevice(device.id, next);
+    const running = activeTunnelsRef.current[rule.id];
+    if (running && connectedRef.current) {
+      await stopTunnel(rule.id);
+      await startTunnel(updatedRule, 'none');
+      showToast(
+        'ok',
+        nextRewrite
+          ? `已开启「${rule.label}」的 Host/Referer 头改写并重启隧道`
+          : `已关闭「${rule.label}」的 Host/Referer 头改写并重启隧道`
+      );
+    } else {
+      showToast(
+        'ok',
+        nextRewrite
+          ? `已为「${rule.label}」开启 Host/Referer 头改写`
+          : `已为「${rule.label}」关闭 Host/Referer 头改写`
+      );
+    }
   };
 
   const handleDeleteRule = async (ruleId: string) => {
@@ -681,6 +717,19 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
               <span>添加并打开</span>
             </button>
           </div>
+          {formProto !== 'tcp' && (
+            <label className="lan-tunnel-form-opt">
+              <input
+                type="checkbox"
+                checked={formRewriteHost}
+                onChange={(e) => setFormRewriteHost(e.target.checked)}
+              />
+              <span>改写 Host / Referer 头</span>
+              <span className="lan-tunnel-form-opt-hint">
+                兼容 qBittorrent、Nginx 反代或严格校验 Host 头的路由器后台（默认关闭）
+              </span>
+            </label>
+          )}
         </div>
 
         {/* Tunnel Rules Table (fixed layout, zero jitter) */}
@@ -721,8 +770,24 @@ export const LanTunnelPanel = forwardRef<LanTunnelPanelHandle, LanTunnelPanelPro
                           <div className="lan-tunnel-name-text" title={rule.label}>
                             {rule.label}
                           </div>
-                          <div className="lan-tunnel-target-text">
-                            {rule.proto.toUpperCase()} · {rule.host}:{rule.port}
+                          <div className="lan-tunnel-target-row">
+                            <span className="lan-tunnel-target-text">
+                              {rule.proto.toUpperCase()} · {rule.host}:{rule.port}
+                            </span>
+                            {!isPreset && rule.proto !== 'tcp' && (
+                              <button
+                                type="button"
+                                className={`lan-tunnel-host-pill ${rule.rewriteHost ? 'active' : ''}`}
+                                onClick={() => void handleToggleRewriteHost(rule)}
+                                title={
+                                  rule.rewriteHost
+                                    ? '当前已开启 Host/Referer 头改写（点击关闭）'
+                                    : '点击开启 Host/Referer 头改写（兼容 qBittorrent / 严校验路由器）'
+                                }
+                              >
+                                {rule.rewriteHost ? 'Host 改写: 开' : 'Host 改写'}
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
