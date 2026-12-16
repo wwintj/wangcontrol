@@ -933,9 +933,21 @@ export const App: React.FC = () => {
           Promise.resolve({ connected: false, email: '' }),
       ]);
       if (!active) return;
-      if (hostName && (!syncMetaRef.current.clientLabel || syncMetaRef.current.clientLabel.endsWith('主控端'))) {
-        const osTag = isMac ? 'macOS' : 'Windows';
-        updateSyncMeta({ clientLabel: `${hostName} (${osTag})` });
+      if (hostName) {
+        const plat = (window.wangcontrol?.platform || '').toLowerCase();
+        const isAndroidClient = isAndroidNative() || plat === 'android';
+        const osTag = isAndroidClient
+          ? 'Android'
+          : isMac
+          ? 'macOS'
+          : plat === 'linux'
+          ? 'Linux'
+          : 'Windows';
+        const curLabel = syncMetaRef.current.clientLabel || '';
+        const shouldHealAndroid = isAndroidClient && curLabel === `${hostName} (Windows)`;
+        if (!curLabel || curLabel.endsWith('主控端') || shouldHealAndroid) {
+          updateSyncMeta({ clientLabel: `${hostName} (${osTag})` });
+        }
       }
       setGdriveStatus({ connected: Boolean(gdSt.connected), email: gdSt.email || '' });
       if (gdSt.email && gdSt.email !== syncMetaRef.current.gdriveEmail) {

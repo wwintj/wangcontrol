@@ -238,7 +238,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
           <div className="field-hint" style={{ marginTop: 0, marginBottom: 10, lineHeight: 1.55 }}>
             在新安装的 Android 手机或平板上扫码，即可自动导入全部中转节点并拉取端到端加密主机库，免去手动输入密钥。
           </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <div className="sync-qr-actions">
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -291,8 +291,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
               <div className="sync-status-actions">
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
-                  style={{ width: 96, justifyContent: 'center' }}
+                  className="btn btn-primary btn-sm sync-act-now"
                   disabled={busy}
                   onClick={() => void handleSyncNow()}
                 >
@@ -301,18 +300,18 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ width: 108, justifyContent: 'center' }}
+                  className="btn btn-sm sync-act-pass"
                   disabled={busy}
                   onClick={() => setChangingPass((v) => !v)}
                 >
                   <KeyRound size={12} />
-                  修改主密码
+                  <span>
+                    <span className="settings-desktop-only">修</span>改<span className="settings-desktop-only">主</span>密码
+                  </span>
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ width: 94, justifyContent: 'center' }}
+                  className="btn btn-sm sync-act-pause"
                   disabled={busy}
                   title="清除本机保存的主密码并暂停自动同步"
                   onClick={() => {
@@ -321,7 +320,9 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
                   }}
                 >
                   <Lock size={12} />
-                  暂停同步
+                  <span>
+                    暂停<span className="settings-desktop-only">同步</span>
+                  </span>
                 </button>
               </div>
             </div>
@@ -434,31 +435,33 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
             {relayResults.length > 0 && (
               <div className="vps-relay-pill-list" style={{ marginTop: 4 }}>
                 <span className="vps-relay-pill-label">中转镜像状态：</span>
-                {relayResults.map((r) => (
-                  <span
-                    key={r.relayId}
-                    className={`badge ${
-                      r.status === 'ok'
-                        ? 'badge-green'
+                <div className="vps-relay-pill-items">
+                  {relayResults.map((r) => (
+                    <span
+                      key={r.relayId}
+                      className={`badge ${
+                        r.status === 'ok'
+                          ? 'badge-green'
+                          : r.status === 'unsupported'
+                          ? 'badge-amber'
+                          : r.status === 'empty'
+                          ? 'badge-blue'
+                          : 'badge-muted'
+                      }`}
+                      title={r.error || `rev #${r.rev || 0}`}
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {r.relayName} ·{' '}
+                      {r.status === 'ok'
+                        ? `rev #${r.rev}`
                         : r.status === 'unsupported'
-                        ? 'badge-amber'
+                        ? '需升级中转'
                         : r.status === 'empty'
-                        ? 'badge-blue'
-                        : 'badge-muted'
-                    }`}
-                    title={r.error || `rev #${r.rev || 0}`}
-                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                  >
-                    {r.relayName} ·{' '}
-                    {r.status === 'ok'
-                      ? `rev #${r.rev}`
-                      : r.status === 'unsupported'
-                      ? '需升级中转'
-                      : r.status === 'empty'
-                      ? '空仓'
-                      : '离线'}
-                  </span>
-                ))}
+                        ? '空仓'
+                        : '离线'}
+                    </span>
+                  ))}
+                </div>
               </div>
             )}
           </>

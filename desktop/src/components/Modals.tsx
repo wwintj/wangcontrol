@@ -13,6 +13,7 @@ import {
   EyeOff,
   Globe,
   HardDrive,
+  Info,
   Keyboard,
   Laptop,
   Monitor,
@@ -398,8 +399,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [relaySyncFeedback, setRelaySyncFeedback] = useState<{ kind: 'ok' | 'err' | 'info'; text: string } | null>(
     null
   );
+  const [relayInfoTip, setRelayInfoTip] = useState<{ id: string; seq: number } | null>(null);
+  const [copiedRelayUrlId, setCopiedRelayUrlId] = useState<string | null>(null);
   const syncSuccessTimerRef = useRef<number | null>(null);
   const copiedAgentTimerRef = useRef<number | null>(null);
+  const relayInfoTipTimerRef = useRef<number | null>(null);
+  const relayEntriesStackRef = useRef<HTMLDivElement | null>(null);
 
   const [updateMsg, setUpdateMsg] = useState('');
   const [updateMsgKind, setUpdateMsgKind] = useState<'info' | 'ok' | 'err'>('info');
@@ -422,8 +427,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => {
       if (syncSuccessTimerRef.current) window.clearTimeout(syncSuccessTimerRef.current);
       if (copiedAgentTimerRef.current) window.clearTimeout(copiedAgentTimerRef.current);
+      if (relayInfoTipTimerRef.current) window.clearTimeout(relayInfoTipTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'relay' && relayInfoTip) {
+      setRelayInfoTip(null);
+      if (relayInfoTipTimerRef.current) {
+        window.clearTimeout(relayInfoTipTimerRef.current);
+        relayInfoTipTimerRef.current = null;
+      }
+    }
+  }, [activeTab, relayInfoTip]);
+
+  useEffect(() => {
+    if (!relayInfoTip) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('.relay-info-popover') || target?.closest?.('.relay-info-btn')) {
+        return;
+      }
+      setRelayInfoTip(null);
+      if (relayInfoTipTimerRef.current) {
+        window.clearTimeout(relayInfoTipTimerRef.current);
+        relayInfoTipTimerRef.current = null;
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+  }, [relayInfoTip]);
+
+  const toggleRelayInfoTip = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (relayInfoTip && relayInfoTip.id === id) {
+      setRelayInfoTip(null);
+      if (relayInfoTipTimerRef.current) {
+        window.clearTimeout(relayInfoTipTimerRef.current);
+        relayInfoTipTimerRef.current = null;
+      }
+      return;
+    }
+    if (relayInfoTipTimerRef.current) window.clearTimeout(relayInfoTipTimerRef.current);
+    setRelayInfoTip((prev) => ({ id, seq: (prev?.seq || 0) + 1 }));
+    relayInfoTipTimerRef.current = window.setTimeout(() => {
+      setRelayInfoTip(null);
+      relayInfoTipTimerRef.current = null;
+    }, 4000);
+  };
+
+  const handleCopyRelayUrl = async (id: string, url: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!url) return;
+    try {
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(url);
+      } else {
+        await navigator.clipboard.writeText(url);
+      }
+      setCopiedRelayUrlId(id);
+      window.setTimeout(() => {
+        setCopiedRelayUrlId((cur) => (cur === id ? null : cur));
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     if (!initialExpandedRelayId || activeTab !== 'relay') return;
@@ -1510,7 +1579,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <>
                 <div className="relay-list-toolbar">
                   <span className="relay-list-caption">
-                    中转 VPS 列表（点击展开详情 · 按优先级自动容灾）
+                    中转 VPS 列表
+                    <span className="settings-desktop-only">（点击展开详情 · 按优先级自动容灾）</span>
+                    <span className="settings-mobile-only">（点 ⓘ 看域名）</span>
                   </span>
                   <button
                     type="button"
@@ -1540,7 +1611,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="relay-entries-stack">
+                  <div className="relay-entries-stack" ref={relayEntriesStackRef}>
                     {formRelays.map((entry, idx) => {
                       const liveStatus = relayStatusById[entry.id];
                       const showSec = Boolean(shownRelaySecs[entry.id]);
@@ -1579,11 +1650,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             Boolean(selfHost.hasDirectPort)
                           ).blockedBySafetyGuard
                         : false;
+                      const infoTipOpen = relayInfoTip?.id === entry.id;
+                      const liveTextLabel = missingSec
+                        ? '缺密钥'
+                        : entry.enabled && hasUrl && liveStatus
+                        ? liveStatus.connected
+                          ? '在线'
+                          : '重连中'
+                        : !entry.enabled
+                        ? '已停用'
+                        : '待保存';
+                      const scopeSummaryText = isScoped
+                        ? selectedHostNames.length > 0
+                          ? `仅服务 ${selectedHostNames.length} 台：${selectedHostNames.join('、')}`
+                          : '仅指定主机（尚未勾选）'
+                        : '服务全部主机';
                       return (
                         <div
                           key={entry.id}
                           data-relay-card-id={entry.id}
-                          className={`settings-group-card relay-entry-card ${isExpanded ? 'is-expanded' : 'is-collapsed'} ${!entry.enabled ? 'is-disabled' : ''}`}
+                          className={`settings-group-card relay-entry-card ${isExpanded ? 'is-expanded' : 'is-collapsed'} ${!entry.enabled ? 'is-disabled' : ''} ${infoTipOpen ? 'has-info-tip' : ''}`}
                         >
                           <div
                             className="relay-entry-row"
@@ -1603,13 +1689,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                               </span>
                               <span className={`relay-priority-tag ${idx === 0 ? 'primary' : ''}`}>
-                                #{idx + 1} {idx === 0 ? '主' : '备'}
+                                #{idx + 1}
+                                <span className="settings-desktop-only"> </span>
+                                {idx === 0 ? '主' : '备'}
                               </span>
                               <div className="relay-summary-text">
                                 <span className="relay-summary-name">{entry.name.trim() || `中转 #${idx + 1}`}</span>
                                 <span className="relay-summary-url">
                                   {displayHost || '未填写地址'}
                                 </span>
+                                <button
+                                  type="button"
+                                  className={`relay-info-btn ${infoTipOpen ? 'active' : ''}`}
+                                  onClick={(e) => toggleRelayInfoTip(entry.id, e)}
+                                  aria-label={`查看 ${entry.name.trim() || `中转 #${idx + 1}`} 节点域名与详情`}
+                                  title="查看完整域名与范围"
+                                >
+                                  <Info size={10} />
+                                </button>
                               </div>
                             </div>
                             <div
@@ -1628,7 +1725,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     : '服务全部主机（点击展开可改为仅指定主机）'
                                 }
                               >
-                                {isScoped ? (allowedIds.length > 0 ? `仅 ${allowedIds.length} 台` : '未指定') : '全部'}
+                                {isScoped ? (
+                                  allowedIds.length > 0 ? (
+                                    <>
+                                      仅<span className="settings-desktop-only"> </span>
+                                      {allowedIds.length}
+                                      <span className="settings-desktop-only"> </span>台
+                                    </>
+                                  ) : (
+                                    '未指定'
+                                  )
+                                ) : (
+                                  '全部'
+                                )}
                               </button>
                               {missingSec ? (
                                 <span className="relay-live-pill warn" title="尚未填写中转密钥，点击展开填写或自动生成">
@@ -1641,12 +1750,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   title={liveStatus.text}
                                 >
                                   <span className={`dot ${liveStatus.connected ? 'online' : 'warn'}`} />
-                                  <span>{liveStatus.connected ? '在线' : '重连中'}</span>
+                                  <span>
+                                    {liveStatus.connected ? (
+                                      '在线'
+                                    ) : (
+                                      <>
+                                        重连<span className="settings-desktop-only">中</span>
+                                      </>
+                                    )}
+                                  </span>
                                 </span>
                               ) : (
                                 <span className="relay-live-pill idle">
                                   <span className="dot offline" />
-                                  <span>{!entry.enabled ? '已停用' : '待保存'}</span>
+                                  <span>{!entry.enabled ? '停用' : '待存'}</span>
                                 </span>
                               )}
                               <button
@@ -1679,6 +1796,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </button>
                             </div>
                           </div>
+
+                          {infoTipOpen && (
+                            <div
+                              key={`${entry.id}-${relayInfoTip?.seq || 0}`}
+                              className={`relay-info-popover ${idx === 0 ? 'place-below' : 'place-above'}`}
+                              role="status"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="relay-info-popover-head">
+                                <span className="relay-info-popover-title">
+                                  #{idx + 1} {idx === 0 ? '主' : '备'} · {entry.name.trim() || `中转 #${idx + 1}`}
+                                </span>
+                                <span className="relay-info-popover-ttl">4s 自动关闭</span>
+                              </div>
+                              <div className="relay-info-popover-url-row">
+                                <span className="relay-info-popover-url">{entry.url.trim() || '未填写地址'}</span>
+                                {entry.url.trim() && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm relay-info-copy-btn"
+                                    onClick={(e) => void handleCopyRelayUrl(entry.id, entry.url.trim(), e)}
+                                  >
+                                    {copiedRelayUrlId === entry.id ? (
+                                      <>
+                                        <Check size={11} color="#34d399" />
+                                        已复制
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy size={11} />
+                                        复制
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="relay-info-popover-meta">
+                                状态：{liveTextLabel} · {scopeSummaryText}
+                              </div>
+                              <div className="relay-info-popover-bar">
+                                <div className="relay-info-popover-bar-fill" />
+                              </div>
+                            </div>
+                          )}
 
                           {isExpanded && (
                             <div className="relay-entry-details">
@@ -1891,37 +2052,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {onSyncRelaysToHosts && (
                   <div className="settings-group-card relay-sync-card">
                     <div className="relay-sync-row">
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="settings-group-title" style={{ marginBottom: 3 }}>
-                          <Send size={13} color="#60a5fa" />
+                      <div className="relay-card-head-bar">
+                        <div className="settings-group-title" style={{ marginBottom: 0 }}>
+                          <Send size={13} color="#60a5fa" style={{ flexShrink: 0 }} />
                           <span>主机实时挂载与单台同步</span>
                         </div>
-                        <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
-                          {totalSyncableHosts > 0 ? (
-                            <>
-                              点击下方任意主机胶囊可<strong>单独同步该台</strong>（已打开 {connectedHostCount} 台 · 后台可静默同步 {headlessSyncableCount} 台
-                              {missingKeyOnlineCount > 0 ? ` · ${missingKeyOnlineCount} 台未存密钥` : ''}）
-                              {offlineEnabledRelayCount > 0
-                                ? `；另有 ${offlineEnabledRelayCount} 台离线中转，上线后主机会自动挂载。`
-                                : '。'}
-                            </>
-                          ) : (
-                            '请先在侧边栏连接主机并保存访问密钥，即可在此查看各主机挂载状态或一键同步。'
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm relay-sync-all-btn"
+                          disabled={syncingRelays || totalSyncableHosts === 0}
+                          title={`强制把最新中转策略全量重新推送至全部 ${totalSyncableHosts} 台在线主机`}
+                          onClick={() => void handlePushRelaysToTargets(undefined)}
+                        >
+                          <RefreshCw size={11} className={syncingRelays && !syncingHostId ? 'spin' : ''} />
+                          {syncingRelays && !syncingHostId && syncProgress && syncProgress.total > 0
+                            ? `${syncProgress.done}/${syncProgress.total}`
+                            : '全量重推'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="btn btn-sm relay-sync-all-btn"
-                        disabled={syncingRelays || totalSyncableHosts === 0}
-                        title={`强制把最新中转策略全量重新推送至全部 ${totalSyncableHosts} 台在线主机`}
-                        onClick={() => void handlePushRelaysToTargets(undefined)}
-                      >
-                        <RefreshCw size={11} className={syncingRelays && !syncingHostId ? 'spin' : ''} />
-                        {syncingRelays && !syncingHostId && syncProgress && syncProgress.total > 0
-                          ? `${syncProgress.done}/${syncProgress.total}`
-                          : '全量重推'}
-                      </button>
+                      <div className="field-hint" style={{ margin: '4px 0 0', lineHeight: 1.45 }}>
+                        {totalSyncableHosts > 0 ? (
+                          <>
+                            点击下方任意主机胶囊可<strong>单独同步该台</strong>（已打开 {connectedHostCount} 台 · 后台可静默同步 {headlessSyncableCount} 台
+                            {missingKeyOnlineCount > 0 ? ` · ${missingKeyOnlineCount} 台未存密钥` : ''}）
+                            {offlineEnabledRelayCount > 0
+                              ? `；另有 ${offlineEnabledRelayCount} 台离线中转，上线后主机会自动挂载。`
+                              : '。'}
+                          </>
+                        ) : (
+                          '请先在侧边栏连接主机并保存访问密钥，即可在此查看各主机挂载状态或一键同步。'
+                        )}
+                      </div>
                     </div>
                     {relaySyncFeedback && (
                       <div className={`modal-feedback relay-sync-feedback ${relaySyncFeedback.kind}`} style={{ marginTop: 10 }}>
@@ -1993,35 +2154,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {enabledRelayCount > 0 && (
                   <div className="settings-group-card relay-agent-card">
                     <div className="relay-sync-row">
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div className="settings-group-title" style={{ marginBottom: 3 }}>
-                          <Terminal size={13} color="#34d399" />
+                      <div className="relay-card-head-bar">
+                        <div className="settings-group-title" style={{ marginBottom: 0 }}>
+                          <Terminal size={13} color="#34d399" style={{ flexShrink: 0 }} />
                           <span>接入新的普通被控 VPS</span>
                         </div>
-                        <div className="field-hint" style={{ margin: 0, lineHeight: 1.45 }}>
-                          {defaultNewHostRelayCount > 0
-                            ? `免域名、免证书：复制命令粘贴到新 Ubuntu / Debian VPS 执行，默认优先公网直连（TCP 17890 全程端到端加密），不通时自动通过 ${defaultNewHostRelayCount} 台全局中转兜底${scopedOnlyRelayCount > 0 ? `（已自动跳过 ${scopedOnlyRelayCount} 台仅指定主机专用中转）` : ''}`
-                            : `当前 ${scopedOnlyRelayCount} 台中转均设为「仅指定主机」，新接入命令将仅启用公网直连，稍后可按需勾选加入指定中转。`}
-                        </div>
+                        <button
+                          type="button"
+                          className={`btn btn-sm relay-agent-cmd-btn ${copiedNewAgentCmd ? 'copied' : ''}`}
+                          onClick={() => void handleCopyNewAgentCmd()}
+                          title="复制自动挂载全局中转的被控端一键安装命令"
+                        >
+                          {copiedNewAgentCmd ? (
+                            <>
+                              <Check size={12} color="#34d399" />
+                              <span>已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} />
+                              <span>
+                                复制<span className="settings-desktop-only">接入</span>命令
+                              </span>
+                            </>
+                          )}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className={`btn btn-sm relay-agent-cmd-btn ${copiedNewAgentCmd ? 'copied' : ''}`}
-                        onClick={() => void handleCopyNewAgentCmd()}
-                        title="复制自动挂载全局中转的被控端一键安装命令"
-                      >
-                        {copiedNewAgentCmd ? (
-                          <>
-                            <Check size={12} color="#34d399" />
-                            已复制命令
-                          </>
-                        ) : (
-                          <>
-                            <Copy size={12} />
-                            复制接入命令
-                          </>
-                        )}
-                      </button>
+                      <div className="field-hint" style={{ margin: '4px 0 0', lineHeight: 1.45 }}>
+                        {defaultNewHostRelayCount > 0
+                          ? `免域名、免证书：复制命令粘贴到新 Ubuntu / Debian VPS 执行，默认优先公网直连（TCP 17890 全程端到端加密），不通时自动通过 ${defaultNewHostRelayCount} 台全局中转兜底${scopedOnlyRelayCount > 0 ? `（已自动跳过 ${scopedOnlyRelayCount} 台仅指定主机专用中转）` : ''}`
+                          : `当前 ${scopedOnlyRelayCount} 台中转均设为「仅指定主机」，新接入命令将仅启用公网直连，稍后可按需勾选加入指定中转。`}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2043,45 +2206,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeTab === 'update' && (
               <>
                 <div className="update-hero-card">
-                  <div className="update-hero-left">
-                    <img src="./icon.png" alt="WANG Control" className="update-hero-icon" />
-                    <div>
+                  <div className="update-hero-top">
+                    <div className="update-hero-brand">
+                      <img src="./icon.png" alt="WANG Control" className="update-hero-icon" />
                       <div className="update-hero-name">
                         <span>WANG Control</span>
                         <span className="badge badge-blue">v{appVersion}</span>
                       </div>
-                      <div className="update-hero-sub">
-                        {updateInfo?.hasUpdate
-                          ? window.wangcontrol?.platform === 'android'
-                            ? `检测到新版本 v${updateInfo.latestVersion}，点击直接下载 APK 并调起系统覆盖更新`
-                            : `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
-                          : '支持 Mac / Windows / Android 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
-                      </div>
                     </div>
-                  </div>
 
-                  <div className="update-hero-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ width: 88, justifyContent: 'center' }}
-                      onClick={() => void handleCheckUpdate()}
-                      disabled={checking || installing}
-                    >
-                      <RefreshCw size={12} className={checking ? 'spin' : ''} />
-                      {checking ? '检查中...' : '检查更新'}
-                    </button>
-                    {updateInfo?.hasUpdate && (
+                    <div className="update-hero-actions">
                       <button
                         type="button"
-                        className="btn btn-sm btn-primary"
-                        onClick={() => void handleInstallUpdate()}
-                        disabled={installing}
+                        className="btn btn-sm update-check-btn"
+                        onClick={() => void handleCheckUpdate()}
+                        disabled={checking || installing}
                       >
-                        <ArrowUpCircle size={13} />
-                        {installing ? '正在升级...' : `升级到 v${updateInfo.latestVersion}`}
+                        <RefreshCw size={12} className={checking ? 'spin' : ''} />
+                        {checking ? '检查中...' : '检查更新'}
                       </button>
-                    )}
+                      {updateInfo?.hasUpdate && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary update-install-btn"
+                          onClick={() => void handleInstallUpdate()}
+                          disabled={installing}
+                        >
+                          <ArrowUpCircle size={13} />
+                          {installing ? '正在升级...' : `升级到 v${updateInfo.latestVersion}`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="update-hero-sub">
+                    {updateInfo?.hasUpdate
+                      ? window.wangcontrol?.platform === 'android'
+                        ? `检测到新版本 v${updateInfo.latestVersion}，点击直接下载 APK 并调起系统覆盖更新`
+                        : `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
+                      : '支持 Mac / Windows / Android 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
                   </div>
                 </div>
 
@@ -2090,12 +2252,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="settings-group-card batch-upgrade-card">
                   <div className="batch-upgrade-head">
                     <div className="batch-upgrade-head-left">
-                      <Server size={14} color="#60a5fa" />
+                      <Server size={14} color="#60a5fa" style={{ flexShrink: 0 }} />
                       <span>远程主机被控端</span>
                       {hostUpgradeTargets.length > 0 &&
                         (outdatedHosts.length > 0 ? (
                           <span className="badge badge-amber" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                            {outdatedHosts.length} 台待升级
+                            {outdatedHosts.length}
+                            <span className="settings-desktop-only"> 台</span>待升级
                           </span>
                         ) : (
                           <span className="badge badge-green">全部最新</span>
@@ -2113,7 +2276,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           readyOutdatedHosts.length > 0
                             ? `一键并行升级全部 ${readyOutdatedHosts.length} 台已存密钥的待升级主机（无需逐一打开标签页）`
                             : outdatedHosts.length > 0
-                            ? '待升级主机尚未保存访问密钥，请先连接一次并记住密钥'
+                            ? '当前在线主机均已是最新，其余待升级主机离线或未存密钥'
                             : '所有发现的主机均已是最新版本'
                         }
                       >
@@ -2125,12 +2288,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ) : readyOutdatedHosts.length > 0 ? (
                           <>
                             <ArrowUpCircle size={12} />
-                            一键升级全部 ({readyOutdatedHosts.length}台)
+                            <span>
+                              一键升级<span className="settings-desktop-only">全部</span> ({readyOutdatedHosts.length})
+                            </span>
+                          </>
+                        ) : outdatedHosts.length > 0 ? (
+                          <>
+                            <Check size={12} color="#34d399" />
+                            <span>在线均最新</span>
                           </>
                         ) : (
                           <>
                             <Check size={12} color="#34d399" />
-                            全部已是最新
+                            <span>
+                              全部<span className="settings-desktop-only">已是</span>最新
+                            </span>
                           </>
                         )}
                       </button>
@@ -2209,7 +2381,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               ) : effectivePhase === 'done' || isUpToDate ? (
                                 <span className="batch-status-pill ok">
                                   <Check size={11} />
-                                  已是最新
+                                  <span>
+                                    <span className="settings-desktop-only">已是</span>最新
+                                  </span>
                                 </span>
                               ) : effectivePhase === 'error' ? (
                                 <button

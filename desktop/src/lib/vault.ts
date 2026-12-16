@@ -203,8 +203,11 @@ export interface RelayVaultNodeResult {
 
 function defaultClientLabel(): string {
   const plat = (window.wangcontrol?.platform || navigator.platform || '').toLowerCase();
+  const ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '').toLowerCase();
+  if (plat.includes('android') || ua.includes('android')) return 'Android 主控端';
   if (plat.includes('darwin') || plat.includes('mac')) return 'macOS 主控端';
   if (plat.includes('win')) return 'Windows 主控端';
+  if (plat.includes('linux')) return 'Linux 主控端';
   return 'WANG Control 主控端';
 }
 
