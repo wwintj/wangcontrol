@@ -860,19 +860,43 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 	droppingUntilKey := false
 	var dropStartedAt time.Time
 	var lastABRSampleAt time.Time
+	inFlight := func() uint32 {
+		sent := h.lastSentSeq.Load()
+		acked := h.lastAckSeq.Load()
+		if sent <= acked {
+			return 0
+		}
+		return sent - acked
+	}
 	err := vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
 		if pkt == nil || len(pkt.Data) == 0 {
 			return nil
 		}
+		now := time.Now()
+		softLimit, dropLimit := h.streamCongestionWindow(fps)
+		curInFlight := inFlight()
+
 		if pkt.Keyframe {
 			droppingUntilKey = false
 			dropStartedAt = time.Time{}
-			lastKeySentAtMs.Store(time.Now().UnixMilli())
+			lastKeySentAtMs.Store(now.UnixMilli())
 		} else if droppingUntilKey {
-			// Safety guard: if an encoder fails to emit a periodic IDR within 6.0s (3s GOP + headroom),
+			// Safety guard: if an encoder fails to emit a periodic IDR within 6.0s (2-3s GOP + headroom),
 			// restart the stream cleanly to generate an immediate IDR instead of staying stuck at 0fps!
-			if !dropStartedAt.IsZero() && time.Since(dropStartedAt) > 6000*time.Millisecond {
+			if !dropStartedAt.IsZero() && now.Sub(dropStartedAt) > 6000*time.Millisecond {
 				return errors.New("keyframe starvation while recovering from congestion")
+			}
+			// Keep running 4Hz ABR sampling even while draining a dropped GOP so sustained Wi-Fi
+			// bufferbloat steps bitrate down immediately instead of going blind for 2-3 seconds!
+			if now.Sub(lastABRSampleAt) >= 250*time.Millisecond {
+				lastABRSampleAt = now
+				if nextKbps, changed := abr.ObserveSample(now, h.ackRTTMs.Load(), h.minAckRTTMs.Load(), curInFlight, softLimit); changed {
+					log.Printf("[session:%s] ABR adjusting bitrate during GOP recovery: %dk -> %dk (target %dk, ackRTT=%dms, minRTT=%dms)",
+						h.transportTag, bitrate, nextKbps, targetBitrate, h.ackRTTMs.Load(), h.minAckRTTMs.Load())
+					abrAdjusted.Store(true)
+					cancel()
+					return context.Canceled
+				}
 			}
 			// Keep draining FFmpeg stdout immediately so stale frames NEVER pile up in OS pipes!
 			return nil
@@ -880,16 +904,6 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 
 		// BDP-aware congestion guard: never throttle below natural (fps * baseRTT) pipe depth,
 		// and only shed delta frames until next IDR when genuine queuing backlog exceeds dropLimit!
-		softLimit, dropLimit := h.streamCongestionWindow(fps)
-		inFlight := func() uint32 {
-			sent := h.lastSentSeq.Load()
-			acked := h.lastAckSeq.Load()
-			if sent <= acked {
-				return 0
-			}
-			return sent - acked
-		}
-		curInFlight := inFlight()
 		if curInFlight > softLimit {
 			waitStart := time.Now()
 			for inFlight() > softLimit && time.Since(waitStart) < 10*time.Millisecond {
@@ -913,7 +927,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 			if !pkt.Keyframe && curInFlight > effectiveDropLimit {
 				droppingUntilKey = true
 				dropStartedAt = time.Now()
-				if nextKbps, changed := abr.RecordDrop(time.Now()); changed {
+				if nextKbps, changed := abr.RecordDrop(dropStartedAt); changed {
 					log.Printf("[session:%s] ABR step-down on congestion drop: %dk -> %dk (target %dk)", h.transportTag, bitrate, nextKbps, targetBitrate)
 					abrAdjusted.Store(true)
 					cancel()
@@ -924,7 +938,7 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 		}
 
 		// Periodic ABR bufferbloat / recovery check (4Hz)
-		now := time.Now()
+		now = time.Now()
 		if now.Sub(lastABRSampleAt) >= 250*time.Millisecond {
 			lastABRSampleAt = now
 			if nextKbps, changed := abr.ObserveSample(now, h.ackRTTMs.Load(), h.minAckRTTMs.Load(), curInFlight, softLimit); changed {

@@ -441,7 +441,7 @@ func encoderExtraArgs(enc string) []string {
 	case "h264_amf":
 		// AMD RDNA/RDNA4 (e.g. Radeon RX / AI PRO R9700):
 		// - profile high avoids invalid Main+constraint_set5 (avc1.4D0434) rejected by WebCodecs/VideoToolbox
-		// - quality balanced delivers noticeably sharper scrolling UI text than speed at 0 latency penalty
+		// - quality speed preserves full real-time VCN throughput & low burst sizes on 4K 120Hz over Wi-Fi
 		// - preanalysis 0 + forced_idr 1 + force_key_frames ensures clean periodic true NAL_5 IDRs
 		// - async_depth 1 disables AMD's default 16-frame buffering lag
 		// - frame_skipping 0 + filler_data 0 prevent rate-control 0fps frame drops after IDR spikes & filler waste
@@ -449,7 +449,7 @@ func encoderExtraArgs(enc string) []string {
 			"-profile:v", "high",
 			"-usage", "ultralowlatency",
 			"-latency", "1",
-			"-quality", "balanced",
+			"-quality", "speed",
 			"-rc", "vbr_latency",
 			"-preencode", "0",
 			"-preanalysis", "0",
@@ -462,11 +462,12 @@ func encoderExtraArgs(enc string) []string {
 	case "hevc_amf":
 		// Note: omit -header_insertion_mode (conflicts with ultralowlatency -> AMF_INVALID_ARG error 5 on RDNA4);
 		// annexBAssembler already caches VPS/SPS/PPS and prepends them to every HEVC IDR automatically!
+		// Keep -quality speed so 4K@120Hz HEVC stays smooth on VCN without spiking Wi-Fi TX queues.
 		return []string{
 			"-profile:v", "main",
 			"-usage", "ultralowlatency",
 			"-latency", "1",
-			"-quality", "balanced",
+			"-quality", "speed",
 			"-rc", "vbr_latency",
 			"-preencode", "0",
 			"-preanalysis", "0",

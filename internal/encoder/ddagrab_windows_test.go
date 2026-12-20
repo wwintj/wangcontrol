@@ -10,7 +10,7 @@ import (
 func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 	join := func(s []string) string { return strings.Join(s, " ") }
 
-	// 1. AMD RDNA/RDNA4 (h264_amf) with vsrc_amf+vpp_amf: pure AMD GPU VRAM zero-copy
+	// 1. AMD RDNA/RDNA4 (h264_amf) with vsrc_amf+vpp_amf: Wi-Fi-safe 2s GOP + tight VBV + speed quality
 	amdH264 := buildDirectVideoArgs(DirectVideoOptions{
 		AdapterIdx:       0,
 		OutputIdx:        0,
@@ -29,16 +29,16 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		"-filter_hw_device amf",
 		"vsrc_amf=monitor_index=0:framerate=60:capture_mode=keep_framerate,vpp_amf=format=nv12",
 		"-c:v h264_amf",
-		"-g 180",
+		"-g 120",
 		"-b:v 15000k",
-		"-maxrate 21000k",
-		"-bufsize 7500k",
+		"-maxrate 16500k",
+		"-bufsize 3750k",
 		"-profile:v high",
-		"-quality balanced",
+		"-quality speed",
 		"-level:v 5.1",
-		"-header_spacing 180",
-		"-force_key_frames expr:gte(t,n_forced*3+3)",
-		"-max_au_size 1275000",
+		"-header_spacing 120",
+		"-force_key_frames expr:gte(t,n_forced*2+2)",
+		"-max_au_size 1050000",
 		"-frame_skipping 0",
 		"-filler_data 0",
 		"-preanalysis 0",
@@ -51,7 +51,39 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		}
 	}
 
-	// 2. AMD scaled resolution uses vpp_amf hardware GPU scaling (zero CPU readback!)
+	// 2. AMD RDNA4 4K@120Hz HEVC (gaming-120 over Wi-Fi): strict 200KB IDR cap, 4500k VBV, 1.1x maxrate, 2s GOP, speed quality
+	amd4k120 := buildDirectVideoArgs(DirectVideoOptions{
+		OutputIdx:        0,
+		SrcWidth:         3840,
+		SrcHeight:        2160,
+		MonitorRefreshHz: 144,
+		FPS:              120,
+		BitrateKbps:      25000,
+		PreferHEVC:       true,
+	}, "hevc_amf", true, true)
+	amf120Cmd := join(amd4k120.Args)
+	for _, want := range []string{
+		"vsrc_amf=monitor_index=0:framerate=120:capture_mode=keep_framerate,vpp_amf=format=nv12",
+		"-c:v hevc_amf",
+		"-g 240",
+		"-b:v 25000k",
+		"-maxrate 27500k",
+		"-bufsize 4500k",
+		"-profile:v main",
+		"-quality speed",
+		"-force_key_frames expr:gte(t,n_forced*2+2)",
+		"-max_au_size 1600000",
+		"-skip_frame 0",
+		"-filler_data 0",
+		"-forced_idr 1",
+		"-f hevc pipe:1",
+	} {
+		if !strings.Contains(amf120Cmd, want) {
+			t.Fatalf("AMD hevc_amf 4K120 args missing %q:\n%s", want, amf120Cmd)
+		}
+	}
+
+	// 2b. AMD scaled resolution uses vpp_amf hardware GPU scaling (zero CPU readback!)
 	amdScaled := buildDirectVideoArgs(DirectVideoOptions{
 		OutputIdx:   1,
 		SrcWidth:    3840,
@@ -66,9 +98,9 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		"vsrc_amf=monitor_index=1:framerate=60:capture_mode=keep_framerate,vpp_amf=w=1920:h=1080:format=nv12",
 		"-c:v hevc_amf",
 		"-profile:v main",
-		"-quality balanced",
-		"-force_key_frames expr:gte(t,n_forced*3+3)",
-		"-max_au_size 850000",
+		"-quality speed",
+		"-force_key_frames expr:gte(t,n_forced*2+2)",
+		"-max_au_size 700000",
 		"-skip_frame 0",
 		"-filler_data 0",
 		"-forced_idr 1",
