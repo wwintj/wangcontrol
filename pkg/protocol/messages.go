@@ -143,6 +143,9 @@ type DeviceInfo struct {
 	LastSeen       int64            `json:"last_seen"`
 	PublicIP       string           `json:"public_ip,omitempty"`
 	IsRelayHost    bool             `json:"is_relay_host,omitempty"`
+	IsGuest        bool             `json:"is_guest,omitempty"`
+	GuestTokenID   string           `json:"guest_token_id,omitempty"`
+	GuestLabel     string           `json:"guest_label,omitempty"`
 	Telemetry      *DeviceTelemetry `json:"telemetry,omitempty"`
 }
 

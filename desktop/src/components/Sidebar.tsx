@@ -25,6 +25,7 @@ import {
   RotateCcw,
   Server,
   Settings,
+  Shield,
   SlidersHorizontal,
   Trash2,
   Unplug,
@@ -182,12 +183,14 @@ function loadDeviceGroups(): Record<string, string> {
 
 function canonicalDefaultGroupKey(d: DeviceInfo): string {
   if (d.is_relay_host) return RELAY_VPS_GROUP_KEY;
+  if (d.is_guest) return 'Guest';
   if (isUnraidDevice(d)) return 'Unraid';
   const raw = (d.group || '').trim();
   const norm = raw.toLowerCase();
   if (norm === 'home lan' || norm === '家庭局域网') return 'Home LAN';
   if (norm === 'unraid' || norm === 'unraid 主机' || norm === 'unraid nas' || norm === 'unraid server') return 'Unraid';
   if (norm === 'unraid vm' || norm === 'unraid 虚拟机') return 'Unraid VM';
+  if (norm === 'guest' || norm === '访客协助' || norm === '访客主机') return 'Guest';
   if (norm === 'overseas vps' || norm === 'vps' || norm === 'ubuntu / vps' || norm === '公网 vps') {
     return 'Overseas VPS';
   }
@@ -276,7 +279,7 @@ type ActiveSidebarDrag =
       kind: 'group';
       groupName: string;
       label: string;
-      tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
+      tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'guest' | 'custom';
       countLabel: string;
       fromIndex: number;
       insertIndex: number | null;
@@ -313,7 +316,7 @@ type PendingSidebarDrag =
       kind: 'group';
       groupName: string;
       label: string;
-      tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
+      tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'guest' | 'custom';
       countLabel: string;
       fromIndex: number;
       startX: number;
@@ -331,13 +334,13 @@ function getGroupDisplayMeta(
   label: string;
   defaultLabel: string;
   tag: string;
-  tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom';
+  tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'guest' | 'custom';
   order: number;
   isRenamed: boolean;
 } {
   let defaultLabel = rawName.trim() || '默认分组';
   let tag = '';
-  let tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'custom' = 'custom';
+  let tone: 'lan' | 'unraid' | 'relay' | 'vps' | 'vm' | 'guest' | 'custom' = 'custom';
   let order = 2;
 
   if (rawName === RELAY_VPS_GROUP_KEY) {
@@ -367,6 +370,11 @@ function getGroupDisplayMeta(
       tag = 'VPS';
       tone = 'vps';
       order = 4;
+    } else if (norm === 'guest' || norm === '访客协助' || norm === '访客主机') {
+      defaultLabel = '访客协助';
+      tag = '隔离';
+      tone = 'guest';
+      order = 5;
     }
   }
 
@@ -1340,6 +1348,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <Cloud size={11} />
                     ) : gm.tone === 'vm' ? (
                       <Server size={11} />
+                    ) : gm.tone === 'guest' ? (
+                      <Shield size={11} />
                     ) : (
                       <Layers size={11} />
                     )}
@@ -1635,6 +1645,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         />
                         {renderOsIcon(dev.os)}
                         <span className="device-row-name">{dev.name}</span>
+                        {dev.is_guest && (
+                          <span
+                            className="device-row-flag guest"
+                            title="访客零泄露隔离：独立连接密码、禁止读取你的主机列表与同步库、禁止推送你的私密中转"
+                          >
+                            <Shield size={11} />
+                          </span>
+                        )}
                         {!hasDeviceKey && (
                           <span
                             className="device-row-flag warn"
@@ -2078,6 +2096,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
 
               {onSwitchRelayRole &&
+                !dev.is_guest &&
                 (dev.os || '').toLowerCase() === 'linux' &&
                 !isUnraidDevice(dev) &&
                 (Boolean(dev.is_relay_host) || !isHomeLanDevice(dev)) && (
@@ -2124,7 +2143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </button>
               )}
 
-              {(isConnected || (dev.online && hasAnyKey)) && hasRelay && onSyncRelaysToDevice && (
+              {(isConnected || (dev.online && hasAnyKey)) && hasRelay && onSyncRelaysToDevice && !dev.is_guest && (
                 <button
                   className="card-menu-item"
                   onClick={() => {
@@ -2501,6 +2520,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             <Cloud size={11} />
                           ) : meta.tone === 'vm' ? (
                             <Server size={11} />
+                          ) : meta.tone === 'guest' ? (
+                            <Shield size={11} />
                           ) : (
                             <Layers size={11} />
                           )}

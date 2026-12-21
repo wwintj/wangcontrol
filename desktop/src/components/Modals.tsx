@@ -54,6 +54,14 @@ import {
 } from '../lib/relayClient';
 import { isVersionOlder, normalizeVersion } from '../lib/version';
 import { HiddenDeviceRecord, isDeviceHidden, VaultSyncApi } from '../lib/vault';
+import {
+  buildGuestShareInstructions,
+  createRelayGuestToken,
+  isIpOnlyRelayUrl,
+  listRelayGuestTokens,
+  RelayGuestToken,
+  revokeRelayGuestToken,
+} from '../lib/guestTokens';
 import { SyncSettingsPane } from './SyncSettingsPane';
 
 export type SettingsTab = 'security' | 'relay' | 'sync' | 'update';
@@ -301,6 +309,7 @@ function serializeRelaysForDiff(relays: RelayEntry[]): string {
         url: r.url.trim(),
         secret: r.secret,
         enabled: r.enabled,
+        noVaultSync: Boolean(r.noVaultSync),
         scopeMode: r.scopeMode === 'selected' ? 'selected' : 'all',
         allowedDeviceIds:
           r.scopeMode === 'selected'
@@ -741,6 +750,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           enabled: r.enabled,
           ...(scopeMode === 'selected' ? { scopeMode, allowedDeviceIds: allowedDeviceIds || [] } : {}),
           ...(hostDeviceId ? { hostDeviceId } : {}),
+          ...(r.noVaultSync ? { noVaultSync: true } : {}),
         };
       });
     const firstEnabled = cleanedRelays.find((r) => r.enabled && r.url);
@@ -2008,6 +2018,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     )}
                                   </>
                                 )}
+
+                                <label className="relay-vault-iso-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(entry.noVaultSync)}
+                                    onChange={(e) => updateRelayEntry(entry.id, { noVaultSync: e.target.checked })}
+                                  />
+                                  <span>禁止向此中转同步云端加密库（适合访客 / 临时外部中转隔离）</span>
+                                </label>
                               </div>
 
                               {(() => {
@@ -2541,8 +2560,9 @@ interface AddManualModalProps {
   enabledRelays?: RelayEntry[];
   defaultAccessSecret?: string;
   githubRepo?: string;
-  initialMode?: 'vps' | 'unraid' | 'macos' | 'lan';
+  initialMode?: 'vps' | 'unraid' | 'macos' | 'guest' | 'lan';
   onOpenRelaySettings?: () => void;
+  onOpenUpdate?: () => void;
   onAdd: (dev: ManualDevice) => void;
   onClose: () => void;
 }
@@ -2554,6 +2574,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
   githubRepo = 'wwintj/wangcontrol',
   initialMode,
   onOpenRelaySettings,
+  onOpenUpdate,
   onAdd,
   onClose,
 }) => {
@@ -2582,9 +2603,146 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
   const scopedOnlyCount = activeRelays.length - defaultNewRelays.length;
 
-  const [mode, setMode] = useState<'vps' | 'unraid' | 'macos' | 'lan'>(
+  const [mode, setMode] = useState<'vps' | 'unraid' | 'macos' | 'guest' | 'lan'>(
     initialMode || (activeRelays.length > 0 ? 'vps' : 'lan')
   );
+  const [guestSubMode, setGuestSubMode] = useState<'relay' | 'direct'>(
+    activeRelays.length > 0 ? 'relay' : 'direct'
+  );
+  const preferredGuestRelayId = React.useMemo(() => {
+    const ipRelay = activeRelays.find((r) => isIpOnlyRelayUrl(r.url));
+    return ipRelay?.id || activeRelays[0]?.id || '';
+  }, [activeRelays]);
+  const [guestRelayId, setGuestRelayId] = useState<string>(preferredGuestRelayId);
+  const [guestLabel, setGuestLabel] = useState('');
+  const [guestTtlHours, setGuestTtlHours] = useState<number>(24);
+  const [guestTokens, setGuestTokens] = useState<RelayGuestToken[]>([]);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [guestCreating, setGuestCreating] = useState(false);
+  const [guestRevokingId, setGuestRevokingId] = useState<string | null>(null);
+  const [guestError, setGuestError] = useState('');
+  const [guestUnsupported, setGuestUnsupported] = useState(false);
+  const [guestActiveToken, setGuestActiveToken] = useState<RelayGuestToken | null>(null);
+  const [guestCopiedKey, setGuestCopiedKey] = useState<string | null>(null);
+
+  // Guest direct-connect (public IP / port-forwarding, zero relay)
+  const [guestDirectName, setGuestDirectName] = useState('');
+  const [guestDirectHost, setGuestDirectHost] = useState('');
+  const [guestDirectPort, setGuestDirectPort] = useState(17890);
+  const [guestDirectOs, setGuestDirectOs] = useState('windows');
+  const [guestDirectSecret, setGuestDirectSecret] = useState('');
+  const [showGuestDirectSec, setShowGuestDirectSec] = useState(false);
+
+  const selectedGuestRelay = React.useMemo(
+    () => activeRelays.find((r) => r.id === guestRelayId) || activeRelays[0] || null,
+    [activeRelays, guestRelayId]
+  );
+
+  useEffect(() => {
+    if (!guestRelayId && preferredGuestRelayId) {
+      setGuestRelayId(preferredGuestRelayId);
+    }
+  }, [guestRelayId, preferredGuestRelayId]);
+
+  const refreshGuestTokens = React.useCallback(async () => {
+    if (!selectedGuestRelay) {
+      setGuestTokens([]);
+      setGuestError('');
+      setGuestUnsupported(false);
+      return;
+    }
+    setGuestLoading(true);
+    setGuestError('');
+    setGuestUnsupported(false);
+    const res = await listRelayGuestTokens(selectedGuestRelay);
+    setGuestLoading(false);
+    if (!res.ok) {
+      setGuestTokens([]);
+      setGuestUnsupported(Boolean(res.unsupported));
+      setGuestError(res.error || '无法查询访客密钥列表');
+      return;
+    }
+    setGuestTokens(res.tokens);
+  }, [selectedGuestRelay]);
+
+  useEffect(() => {
+    if (mode === 'guest' && guestSubMode === 'relay' && selectedGuestRelay) {
+      void refreshGuestTokens();
+    }
+  }, [mode, guestSubMode, selectedGuestRelay, refreshGuestTokens]);
+
+  const copyGuestText = async (key: string, text: string) => {
+    try {
+      if (window.wangcontrol?.writeClipboard) {
+        await window.wangcontrol.writeClipboard(text);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
+      setGuestCopiedKey(key);
+      window.setTimeout(() => {
+        setGuestCopiedKey((cur) => (cur === key ? null : cur));
+      }, 2200);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCreateGuestToken = async () => {
+    if (!selectedGuestRelay || guestCreating) return;
+    setGuestCreating(true);
+    setGuestError('');
+    setGuestUnsupported(false);
+    const res = await createRelayGuestToken(selectedGuestRelay, {
+      label: guestLabel,
+      ttlHours: guestTtlHours,
+    });
+    setGuestCreating(false);
+    if (!res.ok || !res.token) {
+      setGuestUnsupported(Boolean(res.unsupported));
+      setGuestError(res.error || '生成访客密钥失败');
+      return;
+    }
+    setGuestActiveToken(res.token);
+    setGuestLabel('');
+    setGuestTokens((prev) => [res.token!, ...prev.filter((t) => t.id !== res.token!.id)]);
+  };
+
+  const handleRevokeGuestToken = async (id: string) => {
+    if (!selectedGuestRelay || guestRevokingId) return;
+    setGuestRevokingId(id);
+    const res = await revokeRelayGuestToken(selectedGuestRelay, id);
+    setGuestRevokingId(null);
+    if (!res.ok) {
+      setGuestError(res.error || '撤销失败');
+      return;
+    }
+    setGuestTokens((prev) => prev.filter((t) => t.id !== id));
+    setGuestActiveToken((cur) => (cur?.id === id ? null : cur));
+  };
+
+  const submitGuestDirect = () => {
+    if (!guestDirectHost.trim() || !guestDirectSecret.trim()) return;
+    onAdd({
+      id: `guest-${Date.now()}`,
+      name: guestDirectName.trim() || guestDirectHost.trim(),
+      group: '访客协助',
+      host: guestDirectHost.trim(),
+      port: guestDirectPort || 17890,
+      os: guestDirectOs,
+      accessSecret: guestDirectSecret.trim(),
+      isGuest: true,
+    });
+    onClose();
+  };
+
+  const formatGuestExpiry = (expiresAt: number): string => {
+    if (!expiresAt) return '手动撤销';
+    const remSec = expiresAt - Math.floor(Date.now() / 1000);
+    if (remSec <= 0) return '即将过期';
+    if (remSec < 3600) return `剩余 ${Math.max(1, Math.ceil(remSec / 60))} 分钟`;
+    if (remSec < 86400) return `剩余 ${Math.ceil(remSec / 3600)} 小时`;
+    return `剩余 ${Math.ceil(remSec / 86400)} 天`;
+  };
   const [vpsName, setVpsName] = useState('');
   const [vpsSecret, setVpsSecret] = useState(defaultAccessSecret.trim());
   const [showVpsSec, setShowVpsSec] = useState(false);
@@ -2724,7 +2882,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card" style={{ width: 600, maxWidth: '94vw' }}>
+      <div className="modal-card" style={{ width: 640, maxWidth: '94vw' }}>
         <div className="modal-title" style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <span className="settings-nav-icon blue">
@@ -2767,6 +2925,16 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
           >
             <Laptop size={13} />
             <span>macOS 主机</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'guest'}
+            className={`add-host-tab ${mode === 'guest' ? 'active guest-active' : ''}`}
+            onClick={() => setMode('guest')}
+          >
+            <Shield size={13} />
+            <span>访客协助</span>
           </button>
           <button
             type="button"
@@ -3128,6 +3296,370 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                 关闭
               </button>
             </div>
+          </>
+        ) : mode === 'guest' ? (
+          <>
+            <div className="guest-privacy-banner">
+              <ShieldCheck size={15} color="#fbbf24" style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>
+                <b>零泄露访客隔离</b>：访客被控端<b>绝不拿到你的主中转密钥与默认密码</b>，仅能单向注册上线（401 禁止查询你的主机列表与加密同步库），且自动阻止向访客机推送你的私密中转列表。
+              </span>
+            </div>
+
+            <div className="guest-submode-seg" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={guestSubMode === 'relay'}
+                className={`guest-submode-btn ${guestSubMode === 'relay' ? 'active' : ''}`}
+                onClick={() => setGuestSubMode('relay')}
+              >
+                <Globe size={13} />
+                <span>无公网 IP（教育网 / 内网穿透）</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={guestSubMode === 'direct'}
+                className={`guest-submode-btn ${guestSubMode === 'direct' ? 'active' : ''}`}
+                onClick={() => setGuestSubMode('direct')}
+              >
+                <Monitor size={13} />
+                <span>有公网 IP / 端口映射（零中转直连）</span>
+              </button>
+            </div>
+
+            {guestSubMode === 'relay' ? (
+              <>
+                {activeRelays.length === 0 ? (
+                  <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                    <div className="modal-feedback err" style={{ marginTop: 0, marginBottom: 10 }}>
+                      当前尚未启用任何中转 VPS，无法穿透无公网 IP（如教育网/公司内网）主机。
+                    </div>
+                    {onOpenRelaySettings && (
+                      <button type="button" className="btn btn-primary btn-sm" onClick={onOpenRelaySettings}>
+                        <Globe size={13} />
+                        去配置中转 VPS
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <div className="settings-group-card" style={{ marginBottom: 10 }}>
+                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <div className="field" style={{ flex: 1.4, minWidth: 180, marginBottom: 8 }}>
+                          <label>选择签发中转（优先推荐纯 IP 节点，连域名都不暴露）</label>
+                          <select
+                            value={selectedGuestRelay?.id || ''}
+                            onChange={(e) => {
+                              setGuestRelayId(e.target.value);
+                              setGuestActiveToken(null);
+                            }}
+                          >
+                            {activeRelays.map((r, idx) => (
+                              <option key={r.id} value={r.id}>
+                                {(r.name.trim() || `中转 #${idx + 1}`) +
+                                  (isIpOnlyRelayUrl(r.url) ? ' [纯IP]' : '') +
+                                  ` — ${r.url}`}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="field" style={{ flex: 1, minWidth: 130, marginBottom: 8 }}>
+                          <label>有效期</label>
+                          <select
+                            value={guestTtlHours}
+                            onChange={(e) => setGuestTtlHours(Number(e.target.value))}
+                          >
+                            <option value={2}>2 小时（临时协助）</option>
+                            <option value={24}>24 小时（推荐）</option>
+                            <option value={168}>7 天</option>
+                            <option value={0}>长期有效（手动撤销）</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+                        <div className="field" style={{ flex: 1, marginBottom: 0 }}>
+                          <label>访客备注（可选）</label>
+                          <input
+                            value={guestLabel}
+                            onChange={(e) => setGuestLabel(e.target.value)}
+                            placeholder="如 教育网-朋友Win11（仅自己可见）"
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleCreateGuestToken();
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ height: 34, flexShrink: 0 }}
+                          disabled={guestCreating || !selectedGuestRelay}
+                          onClick={() => void handleCreateGuestToken()}
+                        >
+                          <Sparkles size={13} />
+                          <span>{guestCreating ? '生成中...' : '生成访客密钥'}</span>
+                        </button>
+                      </div>
+
+                      {guestError && (
+                        <div className="modal-feedback err" style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span>{guestError}</span>
+                          {guestUnsupported && onOpenUpdate && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              style={{ flexShrink: 0 }}
+                              onClick={onOpenUpdate}
+                            >
+                              <ArrowUpCircle size={12} />
+                              去升级中转
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {guestActiveToken && selectedGuestRelay && (
+                      <div className="guest-token-issued-card">
+                        <div className="settings-card-header" style={{ marginBottom: 8 }}>
+                          <div className="settings-card-title" style={{ color: '#fde68a' }}>
+                            已生成访客专用凭证（单机锁定 · 仅限上线）
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() =>
+                              void copyGuestText(
+                                'share-all',
+                                buildGuestShareInstructions(selectedGuestRelay.url, guestActiveToken.token)
+                              )
+                            }
+                          >
+                            {guestCopiedKey === 'share-all' ? <Check size={12} /> : <Copy size={12} />}
+                            <span>{guestCopiedKey === 'share-all' ? '已复制指引' : '一键复制给对方'}</span>
+                          </button>
+                        </div>
+
+                        <div className="guest-kv-row">
+                          <span className="guest-kv-label">中转地址</span>
+                          <code className="guest-kv-val">{selectedGuestRelay.url}</code>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void copyGuestText('url', selectedGuestRelay.url)}
+                          >
+                            {guestCopiedKey === 'url' ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        </div>
+                        <div className="guest-kv-row">
+                          <span className="guest-kv-label">访客密钥</span>
+                          <code className="guest-kv-val">{guestActiveToken.token}</code>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => void copyGuestText('tok', guestActiveToken.token)}
+                          >
+                            {guestCopiedKey === 'tok' ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        </div>
+                        <div className="field-hint" style={{ marginTop: 6, marginBottom: 0 }}>
+                          对方无需重装：在已运行的被控端向导填入以上 2 项并启动，再把他电脑上的<b>独立连接密码</b>发给你即可；主机将自动出现在左侧「访客协助」分组。
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="settings-group-card" style={{ marginBottom: 10 }}>
+                      <div className="settings-card-header" style={{ marginBottom: 6 }}>
+                        <div className="settings-card-title">
+                          当前中转活跃访客密钥（{guestTokens.length}）
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={guestLoading}
+                          onClick={() => void refreshGuestTokens()}
+                        >
+                          <RefreshCw size={11} className={guestLoading ? 'spin' : ''} />
+                          <span>刷新</span>
+                        </button>
+                      </div>
+
+                      {guestTokens.length === 0 ? (
+                        <div className="field-hint" style={{ margin: 0 }}>
+                          {guestLoading ? '正在加载活跃访客密钥...' : '暂无已签发的访客密钥。用完后点击「撤销」即可立刻断开并作废。'}
+                        </div>
+                      ) : (
+                        <div className="guest-token-list">
+                          {guestTokens.map((gt) => (
+                            <div key={gt.id} className="guest-token-row">
+                              <div className="guest-token-meta">
+                                <div className="guest-token-title-row">
+                                  <span className={`dot ${gt.online ? 'online' : 'offline'}`} />
+                                  <span className="guest-token-name">
+                                    {gt.bound_device_name || gt.label || '等待对方接入'}
+                                  </span>
+                                  {gt.label && gt.bound_device_name && gt.label !== gt.bound_device_name && (
+                                    <span className="badge badge-muted">{gt.label}</span>
+                                  )}
+                                  <span className="guest-token-ttl">{formatGuestExpiry(gt.expires_at)}</span>
+                                </div>
+                                <code className="guest-token-code">{gt.token}</code>
+                              </div>
+                              <div className="guest-token-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  title="复制发给对方的 2 项参数与说明"
+                                  onClick={() => {
+                                    setGuestActiveToken(gt);
+                                    if (selectedGuestRelay) {
+                                      void copyGuestText(
+                                        `row-${gt.id}`,
+                                        buildGuestShareInstructions(selectedGuestRelay.url, gt.token)
+                                      );
+                                    }
+                                  }}
+                                >
+                                  {guestCopiedKey === `row-${gt.id}` ? <Check size={11} /> : <Copy size={11} />}
+                                  <span>{guestCopiedKey === `row-${gt.id}` ? '已复制' : '复制'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-danger"
+                                  disabled={guestRevokingId === gt.id}
+                                  onClick={() => void handleRevokeGuestToken(gt.id)}
+                                  title="立即作废该密钥并断开对方连接"
+                                >
+                                  <Trash2 size={11} />
+                                  <span>{guestRevokingId === gt.id ? '撤销中' : '撤销'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <div className="modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    支持已运行的旧/新版 Windows、macOS、Linux 被控端，无需重装
+                  </span>
+                  <button type="button" className="btn" onClick={onClose}>
+                    关闭
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="settings-group-card" style={{ marginBottom: 12 }}>
+                  <div className="field-hint" style={{ marginTop: 0, marginBottom: 10 }}>
+                    当对方有<b>公网 IP / 端口映射 / DDNS / 组网 IP</b>时，对方被控端<b>无需填你的任何中转或域名</b>；直接填对方 IP:端口与对方发给你的独立密码即可零泄露直连。
+                  </div>
+                  <div style={{ display: 'flex', gap: 10 }}>
+                    <div className="field" style={{ flex: 1 }}>
+                      <label>对方主机备注名</label>
+                      <input
+                        value={guestDirectName}
+                        onChange={(e) => setGuestDirectName(e.target.value)}
+                        placeholder="如 朋友-Win11 / 客户主机"
+                      />
+                    </div>
+                    <div className="field" style={{ flex: 1.4 }}>
+                      <label>公网 IP 或域名</label>
+                      <input
+                        style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
+                        value={guestDirectHost}
+                        onChange={(e) => setGuestDirectHost(e.target.value)}
+                        placeholder="例如 112.x.x.x 或 ddns.example.com"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') submitGuestDirect();
+                        }}
+                      />
+                    </div>
+                    <div className="field" style={{ width: 88, flexShrink: 0 }}>
+                      <label>端口</label>
+                      <input
+                        type="number"
+                        value={guestDirectPort}
+                        onChange={(e) => setGuestDirectPort(Number(e.target.value))}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 10 }}>
+                    <label>目标系统</label>
+                    <div className="option-card-grid compact" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+                      <button
+                        type="button"
+                        className={`option-card compact ${guestDirectOs === 'windows' ? 'selected' : ''}`}
+                        onClick={() => setGuestDirectOs('windows')}
+                      >
+                        <Monitor size={15} color="#60a5fa" />
+                        <span>Windows</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`option-card compact ${guestDirectOs === 'linux' ? 'selected' : ''}`}
+                        onClick={() => setGuestDirectOs('linux')}
+                      >
+                        <Server size={15} color="#fb923c" />
+                        <span>Ubuntu / Linux</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`option-card compact ${guestDirectOs === 'darwin' ? 'selected' : ''}`}
+                        onClick={() => setGuestDirectOs('darwin')}
+                      >
+                        <Laptop size={15} color="#a78bfa" />
+                        <span>macOS</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field" style={{ marginBottom: 0 }}>
+                    <label>对方提供的独立连接密码（必填 · 绝不回退你的全局默认密钥）</label>
+                    <div className="secret-input-row">
+                      <input
+                        style={{ flex: 1 }}
+                        type={showGuestDirectSec ? 'text' : 'password'}
+                        value={guestDirectSecret}
+                        onChange={(e) => setGuestDirectSecret(e.target.value)}
+                        placeholder="请输入对方被控端界面显示的独立连接密码"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') submitGuestDirect();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setShowGuestDirectSec((v) => !v)}
+                      >
+                        {showGuestDirectSec ? <EyeOff size={13} /> : <Eye size={13} />}
+                        {showGuestDirectSec ? '隐藏' : '显示'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="modal-footer">
+                  <button type="button" className="btn" onClick={onClose}>
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={!guestDirectHost.trim() || !guestDirectSecret.trim()}
+                    onClick={submitGuestDirect}
+                  >
+                    添加访客直连主机
+                  </button>
+                </div>
+              </>
+            )}
           </>
         ) : (
           <>

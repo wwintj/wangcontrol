@@ -121,6 +121,9 @@ export interface DeviceInfo {
   last_seen: number;
   public_ip?: string;
   is_relay_host?: boolean;
+  is_guest?: boolean;
+  guest_token_id?: string;
+  guest_label?: string;
   telemetry?: DeviceTelemetry;
   // Local UI metadata
   source?: 'relay' | 'lan' | 'manual';

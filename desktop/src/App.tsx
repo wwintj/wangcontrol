@@ -250,7 +250,7 @@ export const App: React.FC = () => {
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
   const [settingsInitialRelayId, setSettingsInitialRelayId] = useState<string | null>(null);
   const [qrPairingMode, setQrPairingMode] = useState<'show' | 'scan' | null>(null);
-  const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'macos' | 'lan' | null>(null);
+  const [addManualMode, setAddManualMode] = useState<'vps' | 'unraid' | 'macos' | 'guest' | 'lan' | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{
     device: DeviceInfo;
     routeMode: RouteMode;
@@ -1542,6 +1542,7 @@ export const App: React.FC = () => {
         last_seen: Math.floor(Date.now() / 1000),
         source: 'manual',
         access_secret: m.accessSecret,
+        is_guest: Boolean(m.isGuest),
       });
     }
     return Array.from(byId.values())
@@ -1593,7 +1594,12 @@ export const App: React.FC = () => {
     let cancelled = false;
     const pollLanHealthOnce = async () => {
       const targets = lanPollDevicesRef.current.filter(
-        (d) => d.lan_ips && d.lan_ips.length > 0 && d.lan_port !== 0 && !d.is_relay_host
+        (d) =>
+          d.lan_ips &&
+          d.lan_ips.length > 0 &&
+          d.lan_port !== 0 &&
+          !d.is_relay_host &&
+          (!d.is_guest || d.source === 'manual')
       );
       if (targets.length === 0) return;
       const telemetryUpdates: Record<string, DeviceTelemetry> = {};
@@ -1709,7 +1715,7 @@ export const App: React.FC = () => {
       targets: ProbeTargetSpec[]
     ): Promise<{ succeeded: number; failed: number; error?: string }> => {
       const vpsNodes = allDevices.filter(
-        (d) => d.online && d.os === 'linux' && !isHomeLanDevice(d) && !isUnraidDevice(d)
+        (d) => d.online && d.os === 'linux' && !d.is_guest && !isHomeLanDevice(d) && !isUnraidDevice(d)
       );
       if (vpsNodes.length === 0) {
         return { succeeded: 0, failed: 0 };
@@ -1884,11 +1890,15 @@ export const App: React.FC = () => {
       return;
     }
 
+    const effectiveRouteMode: RouteMode =
+      device.is_guest && device.source !== 'manual' && routeMode === 'auto' && !directEndpoints[device.id]
+        ? 'relay'
+        : routeMode;
     const newTab: OpenTab = {
       tabId: `${device.id}-${Date.now()}`,
       device,
       accessSecret: secret,
-      routeMode,
+      routeMode: effectiveRouteMode,
       preferredRelayUrl: preferredRelay?.url,
       preferredRelayName: preferredRelay?.name,
       directEndpoint: directEndpoints[device.id] || undefined,
@@ -2140,20 +2150,23 @@ export const App: React.FC = () => {
       }
     ): Promise<{ succeeded: string[]; failed: Array<{ name: string; error: string }>; warnings?: string[] }> => {
       const includeHeadless = Boolean(opts?.includeHeadless);
+      const guestIdSet = new Set<string>(allDevices.filter((d) => d.is_guest).map((d) => d.id));
       let ids: string[];
       if (targetIds && targetIds.length > 0) {
         ids = Array.from(new Set(targetIds));
       } else if (includeHeadless) {
-        const idSet = new Set<string>(remoteSyncRelaysMapRef.current.keys());
+        const idSet = new Set<string>(
+          Array.from(remoteSyncRelaysMapRef.current.keys()).filter((id) => !guestIdSet.has(id))
+        );
         for (const d of allDevices) {
-          if (d.source === 'manual' || !d.online) continue;
+          if (d.source === 'manual' || d.is_guest || !d.online) continue;
           if (deviceSecrets[d.id] || d.access_secret) {
             idSet.add(d.id);
           }
         }
         ids = Array.from(idSet);
       } else {
-        ids = Array.from(remoteSyncRelaysMapRef.current.keys());
+        ids = Array.from(remoteSyncRelaysMapRef.current.keys()).filter((id) => !guestIdSet.has(id));
       }
 
       // Build union of current + incoming enabled relays so headless dial can still reach hosts
@@ -2178,6 +2191,13 @@ export const App: React.FC = () => {
           devMatch?.name ||
           tabs.find((t) => t.device.id === id)?.device.name ||
           id;
+
+        if (devMatch?.is_guest || guestIdSet.has(id)) {
+          failed.push({ name: devName, error: '访客零泄露保护：禁止向访客主机推送你的私密中转列表' });
+          completedCount += 1;
+          opts?.onProgress?.(completedCount, ids.length, devName);
+          return;
+        }
 
         const allowedRelays = getRelaysForDevice(relays, id);
         const selfEntry = devMatch ? findSelfRelayEntry(relays, devMatch) : undefined;
@@ -2321,6 +2341,10 @@ export const App: React.FC = () => {
 
   const handleSyncRelaysToSingleDevice = useCallback(
     async (device: DeviceInfo) => {
+      if (device.is_guest) {
+        showScanHint('访客零泄露保护：已阻止向访客主机推送你的私密中转列表', 4500);
+        return;
+      }
       if (enabledRelays.length === 0) {
         showScanHint('尚未启用任何中转 VPS，请先点「配置」添加中转', 4000);
         return;
@@ -2360,7 +2384,11 @@ export const App: React.FC = () => {
       if (liveFn) {
         return liveFn();
       }
-      const sec = deviceSecrets[device.id] || device.access_secret || settings.defaultAccessSecret || '';
+      const sec =
+        deviceSecrets[device.id] ||
+        device.access_secret ||
+        (device.is_guest ? '' : settings.defaultAccessSecret) ||
+        '';
       if (!sec) {
         return { ok: false, error: '尚未保存此主机访问密钥' };
       }
@@ -2411,7 +2439,11 @@ export const App: React.FC = () => {
           githubToken: token,
         });
       } else {
-        const sec = deviceSecrets[device.id] || device.access_secret || settings.defaultAccessSecret || '';
+        const sec =
+        deviceSecrets[device.id] ||
+        device.access_secret ||
+        (device.is_guest ? '' : settings.defaultAccessSecret) ||
+        '';
         if (!sec) {
           return { ok: false, error: '尚未保存此主机访问密钥，请先连接一次或设置密钥' };
         }
@@ -3291,6 +3323,10 @@ export const App: React.FC = () => {
             setAddManualMode(null);
             openSettingsSmart('relay', null);
           }}
+          onOpenUpdate={() => {
+            setAddManualMode(null);
+            openSettingsSmart('update', null);
+          }}
           onAdd={addManualDevice}
           onClose={() => setAddManualMode(null)}
         />
@@ -3385,15 +3421,16 @@ export const App: React.FC = () => {
 
       {pendingConnect && (() => {
         const devId = pendingConnect.device.id;
+        const isGuestDev = Boolean(pendingConnect.device.is_guest);
         const perDeviceSec = deviceSecrets[devId] || pendingConnect.device.access_secret || '';
-        const defaultSec = settings.defaultAccessSecret || '';
+        const defaultSec = isGuestDev ? '' : (settings.defaultAccessSecret || '');
         const secretSource: 'device' | 'default' | 'none' = perDeviceSec
           ? 'device'
           : defaultSec
           ? 'default'
           : 'none';
         const resolvedSecret = perDeviceSec || defaultSec;
-        const rotateFn = remoteRotateMapRef.current.get(devId);
+        const rotateFn = isGuestDev ? undefined : remoteRotateMapRef.current.get(devId);
         return (
           <PasswordPromptModal
             deviceName={pendingConnect.device.name}

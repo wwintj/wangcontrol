@@ -691,7 +691,7 @@ export async function fetchVaultFromRelays(relays: RelayEntry[]): Promise<{
   best: EncryptedVaultEnvelope | null;
   results: RelayVaultNodeResult[];
 }> {
-  const active = relays.filter((r) => r.enabled && r.url.trim());
+  const active = relays.filter((r) => r.enabled && r.url.trim() && !r.noVaultSync);
   const results = await Promise.all(
     active.map(async (r): Promise<RelayVaultNodeResult> => {
       const base = relayHttpBase(r.url);
@@ -780,7 +780,7 @@ export async function pushVaultToRelays(
   conflictVault: EncryptedVaultEnvelope | null;
   results: RelayVaultNodeResult[];
 }> {
-  const active = relays.filter((r) => r.enabled && r.url.trim());
+  const active = relays.filter((r) => r.enabled && r.url.trim() && !r.noVaultSync);
   const body = JSON.stringify({
     expected_rev: opts?.expectedRev,
     force: Boolean(opts?.force),

@@ -13,6 +13,8 @@ export interface RelayEntry {
   allowedDeviceIds?: string[];
   /** Optional remembered device ID of the colocated relay VPS so self-matching survives unregistering from itself. */
   hostDeviceId?: string;
+  /** When true, never upload or fetch E2EE Vault backups on this relay (ideal for guest/third-party relays). */
+  noVaultSync?: boolean;
 }
 
 export interface AppSettings {
@@ -49,6 +51,8 @@ export interface ManualDevice {
   port: number;
   os: string;
   accessSecret?: string;
+  /** Zero-leak guest host (never falls back to global defaultAccessSecret, never receives global relay pushes). */
+  isGuest?: boolean;
 }
 
 export type RouteMode = 'auto' | 'lan' | 'p2p' | 'relay';

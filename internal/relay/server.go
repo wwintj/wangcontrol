@@ -23,10 +23,13 @@ var upgrader = websocket.Upgrader{
 }
 
 type agentConn struct {
-	deviceID   string
-	ws         *websocket.Conn
-	isLoopback bool
-	writeMu    sync.Mutex
+	deviceID     string
+	ws           *websocket.Conn
+	isLoopback   bool
+	isGuest      bool
+	guestTokenID string
+	guestLabel   string
+	writeMu      sync.Mutex
 }
 
 func (a *agentConn) sendJSON(v any) error {
@@ -69,18 +72,21 @@ type Server struct {
 	clients   map[*clientSub]struct{}
 	tunnels   map[string]*pendingTunnel
 	p2pWait   map[string]chan protocol.RelayEnvelope
-	vaultPath string
-	vault     *EncryptedVault
+	vaultPath       string
+	vault           *EncryptedVault
+	guestTokensPath string
+	guestTokens     map[string]*GuestToken
 }
 
 func NewServer(relaySecret string) *Server {
 	s := &Server{
-		secret:  relaySecret,
-		devices: make(map[string]*protocol.DeviceInfo),
-		agents:  make(map[string]*agentConn),
-		clients: make(map[*clientSub]struct{}),
-		tunnels: make(map[string]*pendingTunnel),
-		p2pWait: make(map[string]chan protocol.RelayEnvelope),
+		secret:      relaySecret,
+		devices:     make(map[string]*protocol.DeviceInfo),
+		agents:      make(map[string]*agentConn),
+		clients:     make(map[*clientSub]struct{}),
+		tunnels:     make(map[string]*pendingTunnel),
+		p2pWait:     make(map[string]chan protocol.RelayEnvelope),
+		guestTokens: make(map[string]*GuestToken),
 	}
 	go s.cleanupExpiredTunnels()
 	return s
@@ -110,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/tunnels", s.withCORS(s.handleCreateTunnel))
 	mux.HandleFunc("/api/p2p/offer", s.withCORS(s.handleP2POffer))
 	mux.HandleFunc("/api/vault", s.withCORS(s.handleVault))
+	mux.HandleFunc("/api/guest-tokens", s.withCORS(s.handleGuestTokens))
 	mux.HandleFunc("/ws/agent", s.handleAgentWS)
 	mux.HandleFunc("/ws/client", s.handleClientWS)
 	mux.HandleFunc("/ws/tunnel", s.handleTunnelWS)
@@ -140,9 +147,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok":             true,
 		"service":        "wangcontrol-relay",
 		"version":        config.Version,
-		"online_devices": online,
-		"total_devices":  total,
-		"vault_support":  true,
+		"online_devices":       online,
+		"total_devices":        total,
+		"vault_support":        true,
+		"guest_tokens_support": true,
 	})
 }
 
@@ -392,8 +400,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	if secret == "" {
 		secret = s.extractSecret(r)
 	}
-	if !s.checkSecret(secret) {
-		_ = ws.WriteJSON(protocol.RelayEnvelope{Type: "error", Error: "invalid relay secret"})
+	authOK, isGuest, guestTokenID, guestLabel, authErr := s.authenticateAgent(secret, reg.Device.ID, reg.Device.Name)
+	if !authOK {
+		_ = ws.WriteJSON(protocol.RelayEnvelope{Type: "error", Error: authErr})
 		return
 	}
 
@@ -401,8 +410,29 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	dev.Online = true
 	dev.LastSeen = time.Now().Unix()
 	dev.PublicIP = remoteIP(r)
+	if isGuest {
+		dev.IsGuest = true
+		dev.GuestTokenID = guestTokenID
+		dev.GuestLabel = guestLabel
+		dev.IsRelayHost = false
+		dev.Group = guestDefaultGroup
+		if strings.TrimSpace(dev.Name) == "" && guestLabel != "" {
+			dev.Name = guestLabel
+		}
+	} else {
+		dev.IsGuest = false
+		dev.GuestTokenID = ""
+		dev.GuestLabel = ""
+	}
 
-	ag := &agentConn{deviceID: dev.ID, ws: ws, isLoopback: isLoopbackIP(dev.PublicIP)}
+	ag := &agentConn{
+		deviceID:     dev.ID,
+		ws:           ws,
+		isLoopback:   !isGuest && isLoopbackIP(dev.PublicIP),
+		isGuest:      isGuest,
+		guestTokenID: guestTokenID,
+		guestLabel:   guestLabel,
+	}
 
 	s.mu.Lock()
 	if old := s.agents[dev.ID]; old != nil && old.ws != ws {
@@ -487,6 +517,17 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 					updated.Online = true
 					updated.LastSeen = time.Now().Unix()
 					updated.PublicIP = dev.PublicIP
+					if ag.isGuest {
+						updated.IsGuest = true
+						updated.GuestTokenID = ag.guestTokenID
+						updated.GuestLabel = ag.guestLabel
+						updated.IsRelayHost = false
+						updated.Group = guestDefaultGroup
+					} else {
+						updated.IsGuest = false
+						updated.GuestTokenID = ""
+						updated.GuestLabel = ""
+					}
 					s.devices[dev.ID] = &updated
 				}
 				s.mu.Unlock()
@@ -713,5 +754,6 @@ func (s *Server) cleanupExpiredTunnels() {
 			}
 		}
 		s.mu.Unlock()
+		s.reapExpiredGuestTokens()
 	}
 }
