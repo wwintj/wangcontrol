@@ -88,6 +88,18 @@ export interface LanHostProbeResult {
   telemetry?: DeviceInfo['telemetry'];
 }
 
+export interface DirectHostProbeResult {
+  reachable: boolean;
+  rttMs: number | null;
+  deviceName?: string;
+  os?: string;
+  arch?: string;
+  version?: string;
+  netProfile?: string;
+  lanPort?: number;
+  error?: string;
+}
+
 export interface LanProbeStatus {
   reachable: boolean;
   rttMs: number | null;
@@ -144,6 +156,7 @@ declare global {
         knownTargets?: Array<{ ip: string; port?: number }>
       ) => Promise<{ devices: DeviceInfo[]; subnets: string[] } | DeviceInfo[]>;
       probeLanHost?: (ip: string, port?: number, timeoutMs?: number) => Promise<LanHostProbeResult>;
+      probeDirectHost?: (host: string, port?: number, timeoutMs?: number) => Promise<DirectHostProbeResult>;
       getLanMedium?: (targetIp?: string) => Promise<LocalLanMediumInfo>;
       openRDP: (host: string) => Promise<{ ok: boolean; error?: string }>;
       readClipboard: () => Promise<string>;

@@ -1222,8 +1222,8 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
             const totalBytes =
               payload.total_bytes || payload.files.reduce((acc, f) => acc + (f.size || 0), 0);
             const totalFiles = payload.total_files || payload.files.length;
-            const autoCapBytes = 100 * 1024 * 1024;
-            const autoCapFiles = 200;
+            const autoCapBytes = 200 * 1024 * 1024;
+            const autoCapFiles = 500;
             const canAutoStage =
               !payload.truncated &&
               totalBytes <= autoCapBytes &&
@@ -3772,6 +3772,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       if (res.overwrittenCount > 0) extraParts.push(`覆盖 ${res.overwrittenCount} 个`);
       if (res.renamedCount > 0) extraParts.push(`保留副本 ${res.renamedCount} 个`);
       if (res.skippedCount > 0) extraParts.push(`跳过 ${res.skippedCount} 个`);
+      if (res.failedCount && res.failedCount > 0) extraParts.push(`忽略锁定/不可读 ${res.failedCount} 个`);
       showTimedDropToast(
         {
           kind: 'done',
@@ -5398,7 +5399,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
                       } · 切回本机按 ${isMac ? '⌘V' : 'Ctrl+V'} 即可粘贴`
                     : `${remoteClipCard.truncated ? '≥ ' : ''}${formatBytes(remoteClipCard.totalBytes)} · 共 ${
                         remoteClipCard.truncated ? `${remoteClipCard.totalFiles}+` : remoteClipCard.totalFiles
-                      } 个文件`}
+                      } 个文件 · 请先点击下方按钮拉取`}
                 </span>
               </div>
             </div>

@@ -1527,6 +1527,8 @@ export const App: React.FC = () => {
       }
     }
     for (const m of manualDevices) {
+      const cleanHost = (m.host || '').trim().replace(/^\[|\]$/g, '');
+      const isV6 = cleanHost.includes(':');
       byId.set(m.id, {
         id: m.id,
         name: m.name,
@@ -1534,7 +1536,8 @@ export const App: React.FC = () => {
         os: m.os,
         arch: 'amd64',
         version: '',
-        lan_ips: [m.host],
+        lan_ips: isV6 ? [] : cleanHost ? [cleanHost] : [],
+        ipv6s: isV6 ? [cleanHost] : undefined,
         lan_port: m.port,
         privileged: true,
         privilege_label: 'Direct',
@@ -1890,15 +1893,11 @@ export const App: React.FC = () => {
       return;
     }
 
-    const effectiveRouteMode: RouteMode =
-      device.is_guest && device.source !== 'manual' && routeMode === 'auto' && !directEndpoints[device.id]
-        ? 'relay'
-        : routeMode;
     const newTab: OpenTab = {
       tabId: `${device.id}-${Date.now()}`,
       device,
       accessSecret: secret,
-      routeMode: effectiveRouteMode,
+      routeMode,
       preferredRelayUrl: preferredRelay?.url,
       preferredRelayName: preferredRelay?.name,
       directEndpoint: directEndpoints[device.id] || undefined,

@@ -241,6 +241,8 @@ export interface DownloadTreeResult {
   skippedCount: number;
   overwrittenCount: number;
   renamedCount: number;
+  failedCount?: number;
+  failedSample?: string;
   totalBytes: number;
   topLocalPaths: string[];
   topNames: string[];
@@ -409,6 +411,8 @@ export async function downloadRemoteTreeToDir(opts: DownloadTreeOptions): Promis
   const startedAt = performance.now();
   let completedBytes = 0;
   let downloadedFiles = 0;
+  let failedCount = 0;
+  let failedSample = '';
   let lastReportAt = 0;
 
   for (let i = 0; i < resolvedFiles.length; i++) {
@@ -419,6 +423,8 @@ export async function downloadRemoteTreeToDir(opts: DownloadTreeOptions): Promis
         skippedCount,
         overwrittenCount,
         renamedCount,
+        failedCount,
+        failedSample,
         totalBytes,
         topLocalPaths: [],
         topNames: [],
@@ -454,6 +460,9 @@ export async function downloadRemoteTreeToDir(opts: DownloadTreeOptions): Promis
         registerFileDownloadBin,
         onBytesWritten: (written) => report(written),
       });
+      completedBytes += item.entry.size;
+      downloadedFiles += 1;
+      report(0, true);
     } catch (err) {
       if (shouldAbort() || (err instanceof Error && err.message === 'cancelled')) {
         return {
@@ -462,16 +471,30 @@ export async function downloadRemoteTreeToDir(opts: DownloadTreeOptions): Promis
           skippedCount,
           overwrittenCount,
           renamedCount,
+          failedCount,
+          failedSample,
           totalBytes,
           topLocalPaths: [],
           topNames: [],
         };
       }
+      // For multi-file folder transfers, skip individual locked/unreadable files (e.g. Windows exclusive
+      // locks or transient temp files) instead of aborting the entire folder copy.
+      if (resolvedFiles.length > 1) {
+        failedCount += 1;
+        if (!failedSample) {
+          failedSample = `${item.relParts.join('/')}: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        completedBytes += item.entry.size;
+        report(0, true);
+        continue;
+      }
       throw err;
     }
-    completedBytes += item.entry.size;
-    downloadedFiles += 1;
-    report(0, true);
+  }
+
+  if (resolvedFiles.length > 0 && downloadedFiles === 0 && failedCount > 0) {
+    throw new Error(failedSample || '全部文件读取失败');
   }
 
   // Collect unique top-level local paths in order (for OS file clipboard & reveal)
@@ -501,6 +524,8 @@ export async function downloadRemoteTreeToDir(opts: DownloadTreeOptions): Promis
     skippedCount,
     overwrittenCount,
     renamedCount,
+    failedCount,
+    failedSample,
     totalBytes,
     topLocalPaths,
     topNames,

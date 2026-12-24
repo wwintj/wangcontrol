@@ -454,6 +454,9 @@ var (
 	svcRunning     bool
 	svcStatusMsg   = "正在检测服务状态..."
 	lanIPText      = "127.0.0.1:17890"
+	netDiagText    = "正在自动检测本机网络环境（公网 IPv4 / IPv6 / NAT）..."
+	netDiagKind    = ""
+	netCopyAddr    = ""
 	autoStartOn    bool
 	busy           bool
 	busyMsg        = ""
@@ -642,6 +645,25 @@ func refreshStatusState() {
 	svcStatusMsg = status
 	lanIPText = fmt.Sprintf("%s:%d", ipStr, config.DefaultAgentPort)
 	procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+
+	go func() {
+		prof := sysinfo.DetectNetworkProfile(2500 * time.Millisecond)
+		netDiagKind = prof.Kind
+		if prof.Summary != "" {
+			netDiagText = prof.Summary
+		} else {
+			netDiagText = "防火墙 TCP 17890 + UDP 17891 自动放行"
+		}
+		switch prof.Kind {
+		case "public_v4":
+			netCopyAddr = fmt.Sprintf("%s:%d", prof.PublicIPv4, config.DefaultAgentPort)
+		case "public_v6":
+			netCopyAddr = fmt.Sprintf("[%s]:%d", prof.PublicIPv6, config.DefaultAgentPort)
+		default:
+			netCopyAddr = ""
+		}
+		procPostMessageW.Call(hMainWnd, wmUserRefresh, 0, 0)
+	}()
 }
 
 func runHidden(name string, args ...string) error {
@@ -1585,15 +1607,32 @@ func paintWindow(hwnd uintptr) {
 	if svcRunning {
 		drawText(hdcMem, hFontBadge, 0xFFC4B5FD, "SYSTEM", dip(246), dip(131), dip(66), dip(20), dtCenter|dtVCenter|dtSingleLine)
 	}
-	drawText(hdcMem, hFontSub, 0xFF64748B, "防火墙 TCP 17890 + UDP 17891 自动放行", dip(68), dip(153), dip(390), dip(18), dtLeft|dtVCenter|dtSingleLine)
+	diagCol := uint32(0xFF64748B)
+	switch netDiagKind {
+	case "public_v4":
+		diagCol = 0xFF4ADE80
+	case "public_v6":
+		diagCol = 0xFF38BDF8
+	case "cgnat", "nat":
+		diagCol = 0xFFFBBF24
+	}
+	drawText(hdcMem, hFontSub, diagCol, netDiagText, dip(68), dip(153), dip(384), dip(18), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	ipLabel := "LAN " + lanIPText
+	if netDiagKind == "public_v4" && netCopyAddr != "" {
+		ipLabel = "公网 " + strings.Split(netCopyAddr, ":")[0]
+	} else if netDiagKind == "public_v6" && netCopyAddr != "" {
+		ipLabel = "复制公网 IPv6 地址"
+	}
 	ipTextCol := uint32(0xFF60A5FA)
-	if time.Now().Before(copiedIPUntil) {
-		ipLabel = "已复制 IP ✓"
+	if netDiagKind == "public_v4" {
 		ipTextCol = 0xFF4ADE80
 	}
-	drawText(hdcMem, hFontBadge, ipTextCol, ipLabel, dip(boxCopyIP.x), dip(boxCopyIP.y), dip(boxCopyIP.w), dip(boxCopyIP.h), dtCenter|dtVCenter|dtSingleLine)
+	if time.Now().Before(copiedIPUntil) {
+		ipLabel = "已复制地址 ✓"
+		ipTextCol = 0xFF4ADE80
+	}
+	drawText(hdcMem, hFontBadge, ipTextCol, ipLabel, dip(boxCopyIP.x), dip(boxCopyIP.y), dip(boxCopyIP.w), dip(boxCopyIP.h), dtCenter|dtVCenter|dtSingleLine|dtEndEllipsis)
 
 	// Form Labels
 	drawText(hdcMem, hFontLabel, 0xFFCBD5E1, "设备名称（在 Mac 列表显示）", dip(42), dip(208), dip(286), dip(20), dtLeft|dtVCenter|dtSingleLine)
@@ -1803,8 +1842,11 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 					}()
 				}
 			case hitCopyIP:
-				ipOnly := strings.Split(lanIPText, ":")[0]
-				copyToClipboard(ipOnly)
+				toCopy := strings.Split(lanIPText, ":")[0]
+				if netCopyAddr != "" {
+					toCopy = netCopyAddr
+				}
+				copyToClipboard(toCopy)
 				copiedIPUntil = time.Now().Add(1800 * time.Millisecond)
 				repaint()
 				go func() {

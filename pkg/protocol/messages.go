@@ -146,6 +146,7 @@ type DeviceInfo struct {
 	IsGuest        bool             `json:"is_guest,omitempty"`
 	GuestTokenID   string           `json:"guest_token_id,omitempty"`
 	GuestLabel     string           `json:"guest_label,omitempty"`
+	NetProfile     string           `json:"net_profile,omitempty"`
 	Telemetry      *DeviceTelemetry `json:"telemetry,omitempty"`
 }
 

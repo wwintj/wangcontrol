@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { DeviceInfo } from '../lib/protocol';
 import { canAutoPublicDirect, TransportKind } from '../lib/connection';
+import { formatNetProfileLabel } from '../lib/guestTokens';
 import { findSelfRelayEntry } from '../lib/relayClient';
 import { isHomeLanDevice, isUnraidDevice } from '../lib/regions';
 import { notifyLocalVaultChanged, VAULT_APPLIED_EVENT } from '../lib/vault';
@@ -1483,12 +1484,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   const hasDirectEndpoint = Boolean(directEndpoints[dev.id]);
                   const isAutoPublicDirect = canAutoPublicDirect(dev);
                   const isRelaySelfDirect = Boolean(dev.is_relay_host && selfRelayKey && selfRelayEntry);
+                  const isGuestRelayDev = Boolean(dev.is_guest && dev.source !== 'manual');
+                  const netProfileLabel = formatNetProfileLabel(dev.net_profile);
                   const hasDirectOption = Boolean(
                     isLanReachable ||
                       hasDirectEndpoint ||
                       isAutoPublicDirect ||
                       isRelaySelfDirect ||
-                      (dev.lan_ips && dev.lan_ips.length > 0)
+                      (!isGuestRelayDev && dev.lan_ips && dev.lan_ips.length > 0)
                   );
                   const totalRouteOptions = (hasDirectOption ? 1 : 0) + externalRelays.length;
                   const canSwitchRoute = totalRouteOptions > 1;
@@ -1551,7 +1554,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     routePillLabel = '直连';
                     const directHint =
                       directEndpoints[dev.id] ||
-                      (dev.public_ip && dev.lan_port ? `${dev.public_ip}:${dev.lan_port}` : '公网 IP');
+                      (dev.net_profile === 'public_v4' && dev.public_ip && dev.lan_port
+                        ? `${dev.public_ip}:${dev.lan_port}`
+                        : dev.ipv6s?.[0] && dev.lan_port
+                        ? `[${dev.ipv6s[0]}]:${dev.lan_port}`
+                        : dev.public_ip && dev.lan_port
+                        ? `${dev.public_ip}:${dev.lan_port}`
+                        : '公网 IP');
                     routePillTip =
                       mountedRelays.length > 0
                         ? `默认公网直连优先（${directHint}），不通时自动回退中转（${mountedRelays.map((r) => r.name).join('、')}）· 点击可指定线路`
@@ -1568,11 +1577,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         : `已挂载中转：${mountedRelays[0].name}`;
                   } else if (dev.source === 'manual') {
                     routePillKind = 'idle-lan';
-                    routePillIcon = 'wifi';
-                    routePillLabel = 'LAN';
-                    routePillTip = dev.lan_ips?.[0]
-                      ? `手动添加的局域网直连主机（${dev.lan_ips[0]}）`
+                    routePillIcon = dev.is_guest ? 'zap' : 'wifi';
+                    routePillLabel = dev.is_guest ? '直连' : 'LAN';
+                    const manualAddr = dev.lan_ips?.[0] || (dev.ipv6s?.[0] ? `[${dev.ipv6s[0]}]` : '');
+                    routePillTip = dev.is_guest
+                      ? manualAddr
+                        ? `手动添加的访客公网直连主机（${manualAddr}:${dev.lan_port || 17890}）`
+                        : '手动添加的访客公网直连主机'
+                      : manualAddr
+                      ? `手动添加的局域网直连主机（${manualAddr}）`
                       : '手动添加的局域网直连主机';
+                  }
+                  if (netProfileLabel && routePillTip) {
+                    routePillTip = `${routePillTip} · 网络环境：${netProfileLabel}`;
                   }
 
                   const routePillToneClass =
@@ -1644,7 +1661,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           style={{ flexShrink: 0 }}
                         />
                         {renderOsIcon(dev.os)}
-                        <span className="device-row-name">{dev.name}</span>
+                        <span
+                          className="device-row-name"
+                          title={netProfileLabel ? `${dev.name} · ${netProfileLabel}` : dev.name}
+                        >
+                          {dev.name}
+                        </span>
                         {dev.is_guest && (
                           <span
                             className="device-row-flag guest"

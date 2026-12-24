@@ -32,7 +32,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { AppSettings, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
+import { AppSettings, DirectHostProbeResult, ManualDevice, RelayEntry, UpdateCheckResult } from '../types';
 import {
   AgentRenameOutcome,
   AgentUninstallOutcome,
@@ -57,8 +57,11 @@ import { HiddenDeviceRecord, isDeviceHidden, VaultSyncApi } from '../lib/vault';
 import {
   buildGuestShareInstructions,
   createRelayGuestToken,
+  formatNetProfileLabel,
   isIpOnlyRelayUrl,
   listRelayGuestTokens,
+  parseHostPortInput,
+  probeDirectHostHealth,
   RelayGuestToken,
   revokeRelayGuestToken,
 } from '../lib/guestTokens';
@@ -2632,6 +2635,8 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
   const [guestDirectOs, setGuestDirectOs] = useState('windows');
   const [guestDirectSecret, setGuestDirectSecret] = useState('');
   const [showGuestDirectSec, setShowGuestDirectSec] = useState(false);
+  const [guestDirectProbing, setGuestDirectProbing] = useState(false);
+  const [guestDirectProbe, setGuestDirectProbe] = useState<DirectHostProbeResult | null>(null);
 
   const selectedGuestRelay = React.useMemo(
     () => activeRelays.find((r) => r.id === guestRelayId) || activeRelays[0] || null,
@@ -2720,14 +2725,48 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
     setGuestActiveToken((cur) => (cur?.id === id ? null : cur));
   };
 
+  const handleGuestDirectHostChange = (raw: string) => {
+    setGuestDirectProbe(null);
+    const parsed = parseHostPortInput(raw, guestDirectPort || 17890);
+    if (parsed.portParsed) {
+      setGuestDirectHost(parsed.host);
+      setGuestDirectPort(parsed.port);
+    } else {
+      setGuestDirectHost(raw);
+    }
+  };
+
+  const handleProbeGuestDirect = async () => {
+    const parsed = parseHostPortInput(guestDirectHost, guestDirectPort || 17890);
+    if (!parsed.host || guestDirectProbing) return;
+    if (parsed.portParsed) {
+      setGuestDirectHost(parsed.host);
+      setGuestDirectPort(parsed.port);
+    }
+    setGuestDirectProbing(true);
+    setGuestDirectProbe(null);
+    const res = await probeDirectHostHealth(parsed.host, parsed.port, 2600);
+    setGuestDirectProbing(false);
+    setGuestDirectProbe(res);
+    if (res.reachable) {
+      if (!guestDirectName.trim() && res.deviceName) {
+        setGuestDirectName(res.deviceName);
+      }
+      if (res.os === 'windows' || res.os === 'linux' || res.os === 'darwin') {
+        setGuestDirectOs(res.os);
+      }
+    }
+  };
+
   const submitGuestDirect = () => {
-    if (!guestDirectHost.trim() || !guestDirectSecret.trim()) return;
+    const parsed = parseHostPortInput(guestDirectHost, guestDirectPort || 17890);
+    if (!parsed.host || !guestDirectSecret.trim()) return;
     onAdd({
       id: `guest-${Date.now()}`,
-      name: guestDirectName.trim() || guestDirectHost.trim(),
+      name: guestDirectName.trim() || parsed.host,
       group: '访客协助',
-      host: guestDirectHost.trim(),
-      port: guestDirectPort || 17890,
+      host: parsed.host,
+      port: parsed.port || 17890,
       os: guestDirectOs,
       accessSecret: guestDirectSecret.trim(),
       isGuest: true,
@@ -3465,7 +3504,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                           </button>
                         </div>
                         <div className="field-hint" style={{ marginTop: 6, marginBottom: 0 }}>
-                          对方无需重装：在已运行的被控端向导填入以上 2 项并启动，再把他电脑上的<b>独立连接密码</b>发给你即可；主机将自动出现在左侧「访客协助」分组。
+                          对方无需重装：在已运行的被控端向导填入以上 2 项并启动，再把他电脑上的<b>独立连接密码</b>发给你即可；主机将自动出现在左侧「访客协助」分组（若检测到对方具备公网 IPv4 / 教育网 IPv6，连接时将自动升级直连免中转）。
                         </div>
                       </div>
                     )}
@@ -3557,7 +3596,7 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
               <>
                 <div className="settings-group-card" style={{ marginBottom: 12 }}>
                   <div className="field-hint" style={{ marginTop: 0, marginBottom: 10 }}>
-                    当对方有<b>公网 IP / 端口映射 / DDNS / 组网 IP</b>时，对方被控端<b>无需填你的任何中转或域名</b>；直接填对方 IP:端口与对方发给你的独立密码即可零泄露直连。
+                    当对方有<b>公网 IPv4 / 公网 IPv6 / 端口映射 / DDNS</b>时，对方被控端<b>无需填你的任何中转或域名</b>；直接粘贴对方地址（支持 <code>IP:端口</code> 或 <code>[IPv6]:端口</code>）并点击「自动探测」即可检测是否支持零中转直连。
                   </div>
                   <div style={{ display: 'flex', gap: 10 }}>
                     <div className="field" style={{ flex: 1 }}>
@@ -3565,30 +3604,83 @@ export const AddManualModal: React.FC<AddManualModalProps> = ({
                       <input
                         value={guestDirectName}
                         onChange={(e) => setGuestDirectName(e.target.value)}
-                        placeholder="如 朋友-Win11 / 客户主机"
+                        placeholder="探测后自动填入，或手动填写"
                       />
                     </div>
-                    <div className="field" style={{ flex: 1.4 }}>
-                      <label>公网 IP 或域名</label>
+                    <div className="field" style={{ flex: 1.5 }}>
+                      <label>公网 IP / IPv6 或域名</label>
                       <input
                         style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' }}
                         value={guestDirectHost}
-                        onChange={(e) => setGuestDirectHost(e.target.value)}
-                        placeholder="例如 112.x.x.x 或 ddns.example.com"
+                        onChange={(e) => handleGuestDirectHostChange(e.target.value)}
+                        placeholder="如 112.x.x.x:17890 或 [2001:da8::1]:17890"
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') submitGuestDirect();
+                          if (e.key === 'Enter') {
+                            if (guestDirectSecret.trim()) submitGuestDirect();
+                            else void handleProbeGuestDirect();
+                          }
                         }}
                       />
                     </div>
-                    <div className="field" style={{ width: 88, flexShrink: 0 }}>
+                    <div className="field" style={{ width: 84, flexShrink: 0 }}>
                       <label>端口</label>
                       <input
                         type="number"
                         value={guestDirectPort}
-                        onChange={(e) => setGuestDirectPort(Number(e.target.value))}
+                        onChange={(e) => {
+                          setGuestDirectProbe(null);
+                          setGuestDirectPort(Number(e.target.value));
+                        }}
                       />
                     </div>
                   </div>
+
+                  <div className="guest-probe-row">
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      不确定对方有没有公网 IP？点右侧自动探测连通性与网络环境
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ flexShrink: 0 }}
+                      disabled={!guestDirectHost.trim() || guestDirectProbing}
+                      onClick={() => void handleProbeGuestDirect()}
+                    >
+                      <RefreshCw size={12} className={guestDirectProbing ? 'spin' : ''} />
+                      <span>{guestDirectProbing ? '探测中...' : '自动探测连通性'}</span>
+                    </button>
+                  </div>
+
+                  {guestDirectProbe && (
+                    <div className={`guest-probe-result ${guestDirectProbe.reachable ? 'ok' : 'warn'}`}>
+                      {guestDirectProbe.reachable ? (
+                        <span>
+                          直连可达（{guestDirectProbe.rttMs ?? '-'}ms
+                          {guestDirectProbe.deviceName ? ` · ${guestDirectProbe.deviceName}` : ''}
+                          {formatNetProfileLabel(guestDirectProbe.netProfile)
+                            ? ` · ${formatNetProfileLabel(guestDirectProbe.netProfile)}`
+                            : ''}
+                          ），无需中转，填入对方密码即可直接添加
+                        </span>
+                      ) : (
+                        <>
+                          <span>
+                            未检测到直连可达（{guestDirectProbe.error || '超时'}，可能处于教育网/内网 NAT 或防火墙未放行端口）
+                          </span>
+                          {activeRelays.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              style={{ flexShrink: 0 }}
+                              onClick={() => setGuestSubMode('relay')}
+                            >
+                              改用访客中转密钥
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   <div className="field" style={{ marginBottom: 10 }}>
                     <label>目标系统</label>

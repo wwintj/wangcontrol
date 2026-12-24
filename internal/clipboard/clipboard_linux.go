@@ -54,11 +54,14 @@ func readContentPlatform() (Content, error) {
 		targets, err := exec.Command(path, "-selection", "clipboard", "-t", "TARGETS", "-o").Output()
 		if err == nil {
 			tStr := string(targets)
-			if strings.Contains(tStr, "text/uri-list") {
-				if out, err := exec.Command(path, "-selection", "clipboard", "-t", "text/uri-list", "-o").Output(); err == nil {
-					if files := parseLinuxURIList(string(out)); len(files) > 0 {
-						return Content{FilePaths: files}, nil
+			for _, mime := range []string{"text/uri-list", "x-special/gnome-copied-files"} {
+				if strings.Contains(tStr, mime) {
+					if out, err := exec.Command(path, "-selection", "clipboard", "-t", mime, "-o").Output(); err == nil {
+						if files := parseLinuxURIList(string(out)); len(files) > 0 {
+							return Content{FilePaths: files}, nil
+						}
 					}
+					return Content{}, nil
 				}
 			}
 			if strings.Contains(tStr, "image/png") && !strings.Contains(tStr, "UTF8_STRING") {

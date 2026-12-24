@@ -120,6 +120,7 @@ export interface DeviceInfo {
   online: boolean;
   last_seen: number;
   public_ip?: string;
+  net_profile?: 'public_v4' | 'public_v6' | 'cgnat' | 'nat' | 'lan_only' | string;
   is_relay_host?: boolean;
   is_guest?: boolean;
   guest_token_id?: string;

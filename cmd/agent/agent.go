@@ -165,6 +165,7 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		cpuPct = tel.CPUPct
 		memPct = tel.MemPct
 	}
+	netProf := sysinfo.CachedNetworkProfile()
 	return &protocol.DeviceInfo{
 		ID:             a.cfg.DeviceID,
 		Name:           a.cfg.GetDeviceName(),
@@ -183,6 +184,7 @@ func (a *Agent) deviceInfo() *protocol.DeviceInfo {
 		Online:         true,
 		LastSeen:       time.Now().Unix(),
 		IsRelayHost:    a.cfg.HasLoopbackRelay(),
+		NetProfile:     netProf.Kind,
 		Telemetry:      tel,
 	}
 }

@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('wangcontrol', {
     ipcRenderer.invoke('wangcontrol:discover-lan', knownTargets),
   probeLanHost: (ip: string, port = 17890, timeoutMs = 1800): Promise<unknown> =>
     ipcRenderer.invoke('wangcontrol:probe-lan-host', ip, port, timeoutMs),
+  probeDirectHost: (host: string, port = 17890, timeoutMs = 2500): Promise<unknown> =>
+    ipcRenderer.invoke('wangcontrol:probe-direct-host', host, port, timeoutMs),
   getLanMedium: (targetIp?: string): Promise<unknown> =>
     ipcRenderer.invoke('wangcontrol:get-lan-medium', targetIp),
   openRDP: (host: string): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('wangcontrol:open-rdp', host),

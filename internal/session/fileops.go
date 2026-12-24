@@ -430,9 +430,21 @@ func (fm *fileManager) buildDownloadTree(req protocol.FileReq, send func(protoco
 				})
 				return nil
 			}
-			fi, err := d.Info()
-			if err != nil {
-				return nil
+			// Handle symlinks safely: skip dangling symlinks and directory symlinks (which would
+			// otherwise emit IsDir=false and abort streamDownload with "cannot download directory directly")!
+			var fi fs.FileInfo
+			if d.Type()&fs.ModeSymlink != 0 {
+				targetInfo, statErr := os.Stat(curPath)
+				if statErr != nil || targetInfo.IsDir() {
+					return nil
+				}
+				fi = targetInfo
+			} else {
+				var infoErr error
+				fi, infoErr = d.Info()
+				if infoErr != nil {
+					return nil
+				}
 			}
 			entries = append(entries, protocol.FileTreeEntry{
 				RelPath: relPosix,

@@ -207,8 +207,8 @@ func (b *LocalBackend) InjectInput(ev protocol.InputEvent, displayIdx int) error
 
 func buildClipboardFilesMsg(paths []string) protocol.ClipboardMsg {
 	const (
-		maxScanEntries = 4000
-		maxScanDur     = 250 * time.Millisecond
+		maxScanEntries = 8000
+		maxScanDur     = 1200 * time.Millisecond
 	)
 	deadline := time.Now().Add(maxScanDur)
 	msg := protocol.ClipboardMsg{}
@@ -241,7 +241,7 @@ func buildClipboardFilesMsg(paths []string) protocol.ClipboardMsg {
 					msg.Truncated = true
 					return fs.SkipAll
 				}
-				if d.IsDir() {
+				if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
 					return nil
 				}
 				fi, err := d.Info()

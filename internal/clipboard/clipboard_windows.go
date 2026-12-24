@@ -316,7 +316,8 @@ func readContentPlatform() (Content, error) {
 	}
 	defer procCloseClipboard.Call()
 
-	// 0. Check file drop list (CF_HDROP) first so copying files in Explorer is never shadowed by text/icons
+	// 0. Check file drop list (CF_HDROP) first so copying files/folders in Explorer is NEVER
+	// shadowed by filename text or folder icon CF_DIB/PNG thumbnails!
 	if ok, _, _ := procIsClipboardFormatAvailable.Call(cfHDrop); ok != 0 {
 		if raw, found := readGlobalClipboardBytes(cfHDrop, maxDropBytes); found {
 			candidates := decodeCF_HDROP(raw)
@@ -332,6 +333,10 @@ func readContentPlatform() (Content, error) {
 				}
 			}
 		}
+		// CF_HDROP is present on the Windows clipboard (user copied files/folders); even if paths
+		// were unreachable under this security context (e.g. mapped drive), NEVER fall through to
+		// CF_DIB/PNG which would mistakenly sync a folder icon or stale bitmap as a PNG image!
+		return Content{}, nil
 	}
 
 	// 1. Check UTF-16 text first (unless empty)

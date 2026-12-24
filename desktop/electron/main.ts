@@ -1024,6 +1024,95 @@ function fetchLanHealthDirect(ip: string, port: number, timeoutMs: number): Prom
   });
 }
 
+interface DirectHostProbeResult {
+  reachable: boolean;
+  rttMs: number | null;
+  deviceName?: string;
+  os?: string;
+  arch?: string;
+  version?: string;
+  netProfile?: string;
+  lanPort?: number;
+  error?: string;
+}
+
+function probeDirectHost(rawHost: string, port = 17890, timeoutMs = 2500): Promise<DirectHostProbeResult> {
+  const cleanHost = (rawHost || '').trim().replace(/^\[|\]$/g, '');
+  const safePort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 17890;
+  const safeTimeout = Math.max(500, Math.min(6000, Number(timeoutMs) || 2500));
+  if (!cleanHost) {
+    return Promise.resolve({ reachable: false, rttMs: null, error: '请输入 IP 或域名' });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: DirectHostProbeResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    const startNs = process.hrtime.bigint();
+    const req = http.request(
+      {
+        host: cleanHost,
+        port: safePort,
+        path: '/health',
+        method: 'GET',
+        agent: false,
+        timeout: safeTimeout,
+      },
+      (res) => {
+        const elapsedMs = Math.max(1, Math.round(Number(process.hrtime.bigint() - startNs) / 1e6));
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          finish({ reachable: false, rttMs: elapsedMs, error: `HTTP ${res.statusCode || 0}` });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let totalLen = 0;
+        res.on('data', (c: Buffer) => {
+          totalLen += c.length;
+          if (totalLen <= 512 * 1024) chunks.push(c);
+        });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              name?: string;
+              os?: string;
+              arch?: string;
+              version?: string;
+              net_profile?: string;
+              lan_port?: number;
+            };
+            finish({
+              reachable: true,
+              rttMs: elapsedMs,
+              deviceName: typeof parsed.name === 'string' ? parsed.name : undefined,
+              os: typeof parsed.os === 'string' ? parsed.os : undefined,
+              arch: typeof parsed.arch === 'string' ? parsed.arch : undefined,
+              version: typeof parsed.version === 'string' ? parsed.version : undefined,
+              netProfile: typeof parsed.net_profile === 'string' ? parsed.net_profile : undefined,
+              lanPort: typeof parsed.lan_port === 'number' ? parsed.lan_port : safePort,
+            });
+          } catch {
+            finish({ reachable: true, rttMs: elapsedMs });
+          }
+        });
+        res.on('error', (err) => {
+          finish({ reachable: false, rttMs: null, error: err.message });
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      finish({ reachable: false, rttMs: null, error: '连接超时' });
+    });
+    req.on('error', (err) => {
+      finish({ reachable: false, rttMs: null, error: err.message });
+    });
+    req.end();
+  });
+}
+
 async function probeLanHost(ip: string, port = 17890, timeoutMs = 1800): Promise<LanHostProbeResult> {
   const cleanIp = (ip || '').trim();
   const safePort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 17890;
@@ -1107,6 +1196,11 @@ app.whenReady().then(() => {
   ipcMain.handle(
     'wangcontrol:probe-lan-host',
     async (_ev, ip: string, port = 17890, timeoutMs = 1800) => probeLanHost(ip, port, timeoutMs)
+  );
+
+  ipcMain.handle(
+    'wangcontrol:probe-direct-host',
+    async (_ev, host: string, port = 17890, timeoutMs = 2500) => probeDirectHost(host, port, timeoutMs)
   );
 
   ipcMain.handle('wangcontrol:get-lan-medium', async (_ev, targetIp?: string) =>
@@ -2515,37 +2609,122 @@ app.whenReady().then(() => {
     }
     try {
       if (process.platform === 'darwin') {
-        const script = [
+        const runOsascriptStdin = (
+          scriptText: string,
+          args: string[],
+          extraEnv?: Record<string, string>
+        ): Promise<string> =>
+          new Promise((resolve, reject) => {
+            const proc = spawn('/usr/bin/osascript', ['-', ...args], {
+              stdio: ['pipe', 'pipe', 'pipe'],
+              env: {
+                ...process.env,
+                LANG: 'en_US.UTF-8',
+                LC_ALL: 'en_US.UTF-8',
+                ...(extraEnv || {}),
+              },
+            });
+            let out = '';
+            let errOut = '';
+            const timer = setTimeout(() => {
+              try {
+                proc.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+              reject(new Error('osascript timeout'));
+            }, 6000);
+            proc.stdout.on('data', (d) => {
+              out += d.toString('utf8');
+            });
+            proc.stderr.on('data', (d) => {
+              errOut += d.toString('utf8');
+            });
+            proc.on('error', (e) => {
+              clearTimeout(timer);
+              reject(e);
+            });
+            proc.on('close', (code) => {
+              clearTimeout(timer);
+              if (code === 0) {
+                resolve(out.trim());
+              } else {
+                reject(new Error(errOut.trim() || `osascript exit ${code}`));
+              }
+            });
+            proc.stdin.end(scriptText, 'utf8');
+          });
+
+        // Pass paths + directory flags via UTF-8 Base64 JSON in env so non-ASCII/Chinese folder names
+        // are 100% immune to macOS GUI app locale / argv MacRoman corruption!
+        const asocPayload = valid.map((p) => {
+          let isDir = false;
+          try {
+            isDir = fs.statSync(p).isDirectory();
+          } catch {
+            isDir = false;
+          }
+          return { path: p, isDir };
+        });
+        const asocB64 = Buffer.from(JSON.stringify(asocPayload), 'utf8').toString('base64');
+        const asocScript = [
           'use framework "AppKit"',
           'use framework "Foundation"',
-          'on run argv',
-          '  set pb to current application\'s NSPasteboard\'s generalPasteboard()',
-          '  pb\'s clearContents()',
-          '  set urlArr to current application\'s NSMutableArray\'s array()',
-          '  repeat with p in argv',
-          '    urlArr\'s addObject:(current application\'s NSURL\'s fileURLWithPath:(p as text))',
-          '  end repeat',
-          '  pb\'s writeObjects:urlArr',
-          'end run',
+          'set b64 to (current application\'s NSProcessInfo\'s processInfo()\'s environment()\'s objectForKey:"WC_CLIP_PATHS_B64")',
+          'set jsonData to current application\'s NSData\'s alloc()\'s initWithBase64EncodedString:b64 options:0',
+          'set itemsArr to current application\'s NSJSONSerialization\'s JSONObjectWithData:jsonData options:0 |error|:(missing value)',
+          'set pb to current application\'s NSPasteboard\'s generalPasteboard()',
+          'pb\'s clearContents()',
+          'set urlArr to current application\'s NSMutableArray\'s array()',
+          'repeat with entry in itemsArr',
+          '  set pStr to entry\'s objectForKey:"path"',
+          '  set isDir to (entry\'s objectForKey:"isDir")\'s boolValue()',
+          '  urlArr\'s addObject:(current application\'s NSURL\'s fileURLWithPath:pStr isDirectory:isDir)',
+          'end repeat',
+          'set wrote to pb\'s writeObjects:urlArr',
+          'if (wrote as boolean) then',
+          '  return "OK"',
+          'else',
+          '  error "NSPasteboard writeObjects returned false"',
+          'end if',
         ].join('\n');
         try {
-          await execFileAsync('/usr/bin/osascript', ['-e', script, ...valid], { timeout: 5000 });
-          return { ok: true };
-        } catch {
-          // Fallback: write NSFilenamesPboardType XML plist directly via Electron clipboard
-          const xml =
-            '<?xml version="1.0" encoding="UTF-8"?>\n' +
-            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
-            '<plist version="1.0"><array>\n' +
-            valid.map((p) => `  <string>${encodeXmlEntities(p)}</string>`).join('\n') +
-            '\n</array></plist>';
-          clipboard.clear();
-          clipboard.writeBuffer('NSFilenamesPboardType', Buffer.from(xml, 'utf8'));
-          if (valid.length === 1) {
-            clipboard.writeBuffer('public.file-url', Buffer.from(pathToFileURL(valid[0]).href, 'utf8'));
+          const out = await runOsascriptStdin(asocScript, [], { WC_CLIP_PATHS_B64: asocB64 });
+          if (out.includes('OK')) {
+            return { ok: true };
           }
-          return { ok: true };
+        } catch {
+          // Try native POSIX file AppleScript for single item (100% Finder folder compatible)
         }
+
+        if (valid.length === 1) {
+          const posixScript = [
+            'on run argv',
+            '  set the clipboard to (POSIX file (item 1 of argv))',
+            '  return "OK"',
+            'end run',
+          ].join('\n');
+          try {
+            const out = await runOsascriptStdin(posixScript, valid);
+            if (out.includes('OK')) {
+              return { ok: true };
+            }
+          } catch {
+            // Fall through to NSFilenamesPboardType XML plist
+          }
+        }
+
+        // Last-resort fallback: write NSFilenamesPboardType XML plist ONLY
+        // (never follow with clipboard.writeBuffer('public.file-url', ...) which wipes NSFilenamesPboardType on macOS!)
+        const xml =
+          '<?xml version="1.0" encoding="UTF-8"?>\n' +
+          '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
+          '<plist version="1.0"><array>\n' +
+          valid.map((p) => `  <string>${encodeXmlEntities(p)}</string>`).join('\n') +
+          '\n</array></plist>';
+        clipboard.clear();
+        clipboard.writeBuffer('NSFilenamesPboardType', Buffer.from(xml, 'utf8'));
+        return { ok: true };
       }
 
       if (process.platform === 'win32') {
@@ -2751,6 +2930,12 @@ app.whenReady().then(() => {
     try {
       const dir = path.dirname(filePath);
       if (dir) await fs.promises.mkdir(dir, { recursive: true });
+      // If overwriting an existing read-only file (e.g. .git/objects/*), grant write bit first
+      try {
+        await fs.promises.chmod(filePath, 0o666);
+      } catch {
+        // file does not exist yet or chmod unsupported
+      }
       const handle = await fs.promises.open(filePath, 'w');
       const id = nextDlHandleId++;
       activeDlHandles.set(id, { handle, filePath });

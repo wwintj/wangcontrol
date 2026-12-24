@@ -112,13 +112,28 @@ export function isSelfRelayMounted(
   return (device.relay_endpoints || []).some((ep) => normalizeRelayKey(ep.url) === selfKey);
 }
 
-// Public VPS nodes (and scoped Relay VPS hosts whose own loopback is detached) with direct TCP enabled
-// report lan_port > 0, no private LAN IPs (beacon off), and a routable public IPv4 or IPv6 address —
-// eligible for automatic Direct-First connections.
+// Wrap bare IPv6 literals in brackets when formatting host:port URLs.
+export function formatHostForUrl(host: string): string {
+  const clean = (host || '').trim();
+  if (clean.includes(':') && !clean.startsWith('[')) {
+    return `[${clean}]`;
+  }
+  return clean;
+}
+
+// Public VPS nodes, scoped Relay VPS hosts whose own loopback is detached, and any host
+// (including guest machines) whose agent auto-detected a directly routable Public IPv4 or IPv6
+// with direct TCP enabled — eligible for automatic Direct-First connections.
 export function canAutoPublicDirect(device: DeviceInfo): boolean {
   if (isSelfRelayMounted(device)) return false;
   const port = device.lan_port === 0 ? 0 : device.lan_port || 0;
   if (port <= 0) return false;
+  if (device.net_profile === 'public_v4' && isPublicIPv4(device.public_ip)) {
+    return true;
+  }
+  if (device.is_guest && device.source !== 'manual') {
+    return (device.ipv6s || []).some(Boolean);
+  }
   if ((device.lan_ips || []).some(Boolean)) return false;
   return isPublicIPv4(device.public_ip) || (device.ipv6s || []).some(Boolean);
 }
@@ -1032,7 +1047,10 @@ export class WangControlSession {
   }> {
     const { device, routeMode } = this.params;
     const port = device.lan_port === 0 ? 0 : device.lan_port || 17890;
-    const lanIPs = port > 0 ? (device.lan_ips || []).filter(Boolean) : [];
+    // Relay-discovered guest hosts live on someone else's network: NEVER probe their private lan_ips
+    // (avoids colliding with the controller's own 192.168.x.x / 10.x LAN devices and saves timeout).
+    const isGuestRelay = Boolean(device.is_guest && device.source !== 'manual');
+    const lanIPs = port > 0 && !isGuestRelay ? (device.lan_ips || []).filter(Boolean) : [];
     const ipv6s = port > 0 ? (device.ipv6s || []).filter(Boolean) : [];
     const candidateRelays = buildCandidateRelays(this.params);
     const selfRelayMounted = isSelfRelayMounted(device);
@@ -1052,30 +1070,56 @@ export class WangControlSession {
       return this.dialRelayTransport(candidateRelays);
     }
 
-    // Stage 1: Home LAN IPv4 Direct
+    // Stage 1: Home LAN IPv4 Direct (or manual direct host)
     if ((routeMode === 'auto' || routeMode === 'lan') && lanIPs.length > 0) {
-      this.cb.onStatus?.('connecting', `[1/4] 尝试局域网直连 (${lanIPs[0]}:${port})...`);
+      const firstLabel = `${formatHostForUrl(lanIPs[0])}:${port}`;
+      this.cb.onStatus?.(
+        'connecting',
+        device.is_guest
+          ? `尝试公网直连 (${firstLabel})...`
+          : `[1/4] 尝试局域网直连 (${firstLabel})...`
+      );
       const lanTimeout = routeMode === 'lan' || candidateRelays.length === 0 ? 4000 : 1800;
       try {
         const won = await raceDirectWS(
-          lanIPs.map((ip) => `ws://${ip}:${port}/ws/direct`),
+          lanIPs.map((ip) => `ws://${formatHostForUrl(ip)}:${port}/ws/direct`),
           lanTimeout
         );
-        return { transport: won.transport, kind: 'LAN', directUrl: won.url };
+        let wonKind: TransportKind = 'LAN';
+        try {
+          const parsedHost = new URL(won.url).hostname.replace(/^\[|\]$/g, '');
+          if (parsedHost.includes(':')) {
+            wonKind = 'IPv6';
+          } else if (device.is_guest || isPublicIPv4(parsedHost)) {
+            wonKind = 'Direct';
+          }
+        } catch {
+          if (device.is_guest) wonKind = 'Direct';
+        }
+        return { transport: won.transport, kind: wonKind, directUrl: won.url };
       } catch (e) {
         lastDirectErr = e instanceof Error ? e.message : String(e);
         if (routeMode === 'lan') {
-          throw new Error(formatDirectErrorFriendly(lastDirectErr, `${lanIPs[0]}:${port}`));
+          throw new Error(formatDirectErrorFriendly(lastDirectErr, firstLabel));
         }
       }
     }
 
-    // Stage 1.5: Public Direct IPv4 / DDNS (manual endpoint OR automatic Public VPS IPv4:port!)
+    // Stage 1.5: Public Direct IPv4 / IPv6 / DDNS
+    // - Manual direct endpoint OR
+    // - Public VPS (no LAN IPs) OR
+    // - Any host whose agent auto-detected net_profile === 'public_v4' (including guest hosts!)
+    // - For relay-discovered guest hosts behind NAT/CGNAT, skip public IPv4 (avoids wasting 2.2s
+    //   on unreachable NAT egress) while still racing Public IPv6 if present (e.g. CERNET IPv6)!
     const directWsUrl = normalizeDirectWsUrl(this.params.directEndpoint);
-    const autoPublicV4 =
-      !selfRelayMounted && lanIPs.length === 0 && port > 0 && isPublicIPv4(device.public_ip)
-        ? `ws://${device.public_ip!.trim()}:${port}/ws/direct`
-        : '';
+    const hasAutoPublicV4 =
+      !selfRelayMounted &&
+      port > 0 &&
+      isPublicIPv4(device.public_ip) &&
+      (device.net_profile === 'public_v4' || (!isGuestRelay && lanIPs.length === 0));
+    const autoPublicV4 = hasAutoPublicV4
+      ? `ws://${device.public_ip!.trim()}:${port}/ws/direct`
+      : '';
 
     if (routeMode === 'auto' || routeMode === 'p2p') {
       const publicDirectUrls: string[] = [];
@@ -1083,10 +1127,13 @@ export class WangControlSession {
       if (autoPublicV4 && !publicDirectUrls.includes(autoPublicV4)) {
         publicDirectUrls.push(autoPublicV4);
       }
-      // On Public VPS (no LAN IPs), race IPv4 + IPv6 direct simultaneously for instant direct connect!
+      // On Public VPS or relay-discovered guests (lanIPs empty), race IPv4 + IPv6 direct simultaneously!
       if (lanIPs.length === 0 && ipv6s.length > 0) {
         for (const ip6 of ipv6s) {
-          publicDirectUrls.push(`ws://[${ip6}]:${port}/ws/direct`);
+          const u6 = `ws://${formatHostForUrl(ip6)}:${port}/ws/direct`;
+          if (!publicDirectUrls.includes(u6)) {
+            publicDirectUrls.push(u6);
+          }
         }
       }
       if (publicDirectUrls.length > 0) {
@@ -1094,9 +1141,16 @@ export class WangControlSession {
         this.cb.onStatus?.('connecting', `尝试公网直连 (${labelHint})...`);
         try {
           const won = await raceDirectWS(publicDirectUrls, directWsUrl ? 3000 : 2200);
+          let isWonV6 = false;
+          try {
+            const h = new URL(won.url).hostname.replace(/^\[|\]$/g, '');
+            isWonV6 = h.includes(':');
+          } catch {
+            isWonV6 = !directWsUrl && !autoPublicV4 && ipv6s.length > 0;
+          }
           return {
             transport: won.transport,
-            kind: !directWsUrl && !autoPublicV4 && ipv6s.length > 0 ? 'IPv6' : 'Direct',
+            kind: isWonV6 ? 'IPv6' : 'Direct',
             directUrl: won.url,
           };
         } catch (e) {
@@ -1112,7 +1166,7 @@ export class WangControlSession {
       this.cb.onStatus?.('connecting', `[2/4] 尝试公网 IPv6 直连 ([${ipv6s[0]}]:${port})...`);
       try {
         const won = await raceDirectWS(
-          ipv6s.map((ip6) => `ws://[${ip6}]:${port}/ws/direct`),
+          ipv6s.map((ip6) => `ws://${formatHostForUrl(ip6)}:${port}/ws/direct`),
           2500
         );
         return { transport: won.transport, kind: 'IPv6', directUrl: won.url };
@@ -1125,7 +1179,7 @@ export class WangControlSession {
 
     if (candidateRelays.length === 0) {
       const hostHint = lanIPs[0]
-        ? `${lanIPs[0]}:${port}`
+        ? `${formatHostForUrl(lanIPs[0])}:${port}`
         : autoPublicV4
         ? `${device.public_ip}:${port}`
         : ipv6s[0]
@@ -1137,7 +1191,14 @@ export class WangControlSession {
     // Stage 3: WebRTC P2P NAT Traversal Direct (tries up to 2 lowest-RTT online relays for signaling)
     if (routeMode === 'auto' || routeMode === 'p2p') {
       const p2pTargets = routeMode === 'p2p' ? candidateRelays : candidateRelays.slice(0, 2);
-      const p2pTimeout = routeMode === 'p2p' ? 7000 : autoPublicV4 ? 3000 : 4800;
+      const p2pTimeout =
+        routeMode === 'p2p'
+          ? 7000
+          : isGuestRelay
+          ? 2600
+          : autoPublicV4
+          ? 3000
+          : 4800;
       let lastP2PErr = '';
       for (let i = 0; i < p2pTargets.length; i++) {
         const ep = p2pTargets[i];
