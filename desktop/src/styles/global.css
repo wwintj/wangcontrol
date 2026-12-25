@@ -12546,7 +12546,7 @@ body.fleet-reordering * {
 
   /* Fleet Dashboard mobile layout — zero topbar overlap & compact first-screen hero */
   .fleet-topbar {
-    padding: 0 10px !important;
+    padding: 0 10px;
     gap: 8px !important;
     overflow: hidden;
   }
@@ -13841,9 +13841,9 @@ html.platform-ios #root {
 /* Home screen & iPad sidebar header extends seamlessly behind Dynamic Island / Status Bar */
 .app-shell.is-ios .sidebar .sidebar-drag,
 .app-shell.is-ios .sidebar.mobile-fullpage .sidebar-drag {
-  height: auto;
-  min-height: calc(52px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
+  height: auto !important;
+  min-height: calc(46px + env(safe-area-inset-top, 0px));
+  padding: calc(env(safe-area-inset-top, 0px) + 2px) max(14px, env(safe-area-inset-right, 0px)) 4px max(14px, env(safe-area-inset-left, 0px)) !important;
   flex-shrink: 0;
 }
 
@@ -13863,36 +13863,34 @@ html.platform-ios #root {
 
 .app-shell.is-ios:not(.is-mobile-narrow) .sidebar-footer {
   height: auto;
-  min-height: calc(36px + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  min-height: calc(36px + max(10px, calc(env(safe-area-inset-bottom, 0px) - 18px)));
+  padding-bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) - 18px));
 }
 
 /* Full-bleed Mobile Settings top bar */
 .app-shell.is-ios .mobile-settings-top {
-  padding-top: calc(10px + env(safe-area-inset-top, 0px));
-  padding-left: max(14px, env(safe-area-inset-left, 0px));
-  padding-right: max(14px, env(safe-area-inset-right, 0px));
+  padding: calc(env(safe-area-inset-top, 0px) + 6px) max(14px, env(safe-area-inset-right, 0px)) 10px max(14px, env(safe-area-inset-left, 0px)) !important;
 }
 
-/* Full-bleed Fleet Dashboard top bar */
+/* Full-bleed Fleet Dashboard top bar (clears clock/Dynamic Island cleanly with zero dead gap below) */
 .app-shell.is-ios .fleet-topbar {
-  height: auto;
-  min-height: calc(46px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
+  height: auto !important;
+  min-height: calc(44px + env(safe-area-inset-top, 0px));
+  padding: calc(env(safe-area-inset-top, 0px) + 4px) max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px)) !important;
 }
 
 /* Full-bleed Session top bars */
 .app-shell.is-ios:not(.is-fullscreen) .tab-bar {
-  height: auto;
-  min-height: calc(44px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+  height: auto !important;
+  min-height: calc(42px + env(safe-area-inset-top, 0px));
+  padding: calc(env(safe-area-inset-top, 0px) + 2px) max(10px, env(safe-area-inset-right, 0px)) 4px max(10px, env(safe-area-inset-left, 0px)) !important;
   flex-shrink: 0;
 }
 
 .app-shell.is-ios:not(.is-fullscreen) .main-area:not(:has(.tab-bar)) .session-toolbar:not(.floating-fs) {
-  height: auto;
-  min-height: calc(44px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+  height: auto !important;
+  min-height: calc(42px + env(safe-area-inset-top, 0px));
+  padding: calc(env(safe-area-inset-top, 0px) + 2px) max(10px, env(safe-area-inset-right, 0px)) 4px max(10px, env(safe-area-inset-left, 0px)) !important;
 }
 
 .app-shell.is-ios .session-toolbar.floating-fs {
@@ -13901,20 +13899,25 @@ html.platform-ios #root {
   right: max(14px, env(safe-area-inset-right, 0px));
 }
 
-/* Bottom nav sits flush at the very bottom edge (no double safe-area gap) */
+/* Compact native-iOS bottom tab bar (avoids oversized 38px dead void below tabs while clearing Home Indicator) */
 .app-shell.is-ios .mobile-bottom-nav {
-  padding: 4px max(6px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
+  padding: 4px max(8px, env(safe-area-inset-right, 0px)) max(12px, calc(env(safe-area-inset-bottom, 0px) - 18px)) max(8px, env(safe-area-inset-left, 0px));
+}
+
+.app-shell.is-ios .mobile-nav-tab {
+  height: 44px;
+  gap: 2px;
 }
 
 /* Terminal bottom quick-key bar clears Home Indicator cleanly */
 .app-shell.is-ios .term-mobile-keys {
-  height: auto;
-  min-height: calc(42px + env(safe-area-inset-bottom, 0px));
-  padding: 6px max(10px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+  height: auto !important;
+  min-height: calc(40px + max(12px, calc(env(safe-area-inset-bottom, 0px) - 18px)));
+  padding: 5px max(10px, env(safe-area-inset-right, 0px)) max(12px, calc(env(safe-area-inset-bottom, 0px) - 18px)) max(10px, env(safe-area-inset-left, 0px)) !important;
 }
 
 .app-shell.is-ios:not(.has-mobile-bottom-nav) .srv-monitor-root {
-  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(16px + max(12px, calc(env(safe-area-inset-bottom, 0px) - 16px)));
 }
 
 /* Keep scroll strictly contained inside vertical scroll panes (zero page bounce/horizontal drift) */

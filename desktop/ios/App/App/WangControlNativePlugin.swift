@@ -47,7 +47,7 @@ public class WangControlNativePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationD
     ]
 
     private static let defaultGitHubRepo = "wwintj/wangcontrol"
-    private static let fallbackVersion = "1.6.45"
+    private static let fallbackVersion = "1.6.46"
     private static let kiwivmAllowedEndpoints: Set<String> = [
         "getServiceInfo",
         "getLiveServiceInfo",
