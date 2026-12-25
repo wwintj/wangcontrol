@@ -21,7 +21,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { VaultProbeRemoteInfo, VaultSyncApi } from '../lib/vault';
-import { isAndroidNative } from '../lib/platform';
+import { isCapacitorNative } from '../lib/platform';
 
 function generatePassphrase(): string {
   const bytes = new Uint8Array(12);
@@ -52,7 +52,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
   onOpenQrPairing,
 }) => {
   const { meta, unlocked, busy, relayResults, gdriveStatus } = vaultSync;
-  const isAndroid = isAndroidNative();
+  const isMobileNative = isCapacitorNative();
 
   const [passInput, setPassInput] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -389,7 +389,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
                 </span>
               </label>
 
-              {!isAndroid && (
+              {!isMobileNative && (
                 <>
                   <label className={`sync-toggle-row ${gdriveStatus.connected ? '' : 'disabled'}`}>
                     <div className="sync-toggle-text">
@@ -563,7 +563,7 @@ export const SyncSettingsPane: React.FC<SyncSettingsPaneProps> = ({
       </div>
 
       {/* Desktop-only backup cards (Electron local folder mirror & desktop OAuth) */}
-      {!isAndroid && (
+      {!isMobileNative && (
       <>
       {/* Card 2: Google Drive OAuth2 Backup & Restore */}
       <div className="settings-group-card">

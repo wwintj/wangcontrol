@@ -1,8 +1,8 @@
 {
   "name": "wangcontrol-desktop",
   "productName": "WangControl",
-  "version": "1.6.43",
-  "description": "WANG Control - Private full-privilege cross-platform remote desktop controller for macOS, Windows, Ubuntu & Android",
+  "version": "1.6.44",
+  "description": "WANG Control - Private full-privilege cross-platform remote desktop controller for macOS, Windows, Ubuntu, Android & iOS",
   "author": "WANG Control",
   "main": "dist-electron/main.cjs",
   "scripts": {
@@ -14,11 +14,13 @@
     "dist:mac": "npm run build && electron-builder --mac --arm64 && electron-builder --mac --x64",
     "dist:win": "npm run build && electron-builder --win --x64",
     "cap:sync": "npm run build:web && npx cap sync android",
+    "cap:copy:ios": "npm run build:web && npx cap copy ios",
     "dist:android": "npm run build:web && npx cap copy android"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",
     "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
     "jsqr": "^1.4.0",

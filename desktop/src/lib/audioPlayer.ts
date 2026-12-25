@@ -391,7 +391,15 @@ export class RemoteAudioPlayer {
     this.aacMode = await RemoteAudioPlayer.probeAACMode();
     if (this.disposed) return;
 
-    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtxCtor({ sampleRate: 48000, latencyHint: 'interactive' });
+    } catch {
+      ctx = new AudioCtxCtor();
+    }
     const gain = ctx.createGain();
     gain.gain.value = this.muted ? 0 : this.volume;
     gain.connect(ctx.destination);
@@ -460,6 +468,9 @@ export class RemoteAudioPlayer {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.gainNode && this.ctx) {
+      if (!muted && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => undefined);
+      }
       this.gainNode.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.015);
     }
     if (muted) {

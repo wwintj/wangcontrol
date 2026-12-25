@@ -17,6 +17,13 @@ const config: CapacitorConfig = {
     allowMixedContent: true,
     backgroundColor: '#0b1120',
   },
+  ios: {
+    backgroundColor: '#0b1120',
+    contentInset: 'never',
+    scrollEnabled: false,
+    allowsLinkPreview: false,
+    limitsNavigationsToAppBoundDomains: false,
+  },
 };
 
 export default config;

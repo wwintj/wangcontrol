@@ -1,10 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { initAndroidBridge } from './lib/androidBridge';
+import { initMobileBridge } from './lib/androidBridge';
 import { App } from './App';
 import './styles/global.css';
 
-initAndroidBridge();
+initMobileBridge();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

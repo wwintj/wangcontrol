@@ -174,9 +174,122 @@ jobs:
           name: android-client
           path: release-assets-android/*.apk
 
+  build-ios:
+    name: Build iOS Controller (.ipa)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install web dependencies & copy Capacitor iOS assets
+        working-directory: desktop
+        run: |
+          npm install --ignore-scripts=false
+          npm run build:web
+          npx cap copy ios
+      - name: Build unsigned iOS Release Archive (iPhone + iPad Universal)
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./desktop/package.json').version")
+          BUILD_NUM=$(node -e "const [a,b,c]=require('./desktop/package.json').version.split('.').map(Number); console.log(a*10000+b*100+c);")
+          echo "[ios] Building WANG Control v${VER} (build ${BUILD_NUM}) for generic/platform=iOS..."
+          cd desktop/ios/App
+          xcodebuild -resolvePackageDependencies -project App.xcodeproj -scheme App
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/WangControl.xcarchive" \
+            MARKETING_VERSION="$VER" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            archive
+      - name: Package & verify unsigned iOS IPA + Feather/SideStore source JSON
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./desktop/package.json').version")
+          APP_SRC="$PWD/desktop/ios/App/build/WangControl.xcarchive/Products/Applications/App.app"
+          test -d "$APP_SRC"
+          echo "[ios] Verifying binary, Info.plist & compiled Swift plugin symbols..."
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_SRC/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_SRC/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_SRC/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_SRC/Info.plist"
+          file "$APP_SRC/App"
+          nm -gU "$APP_SRC/App" 2>/dev/null | grep -q "WangControlNativePlugin" || strings "$APP_SRC/App" | grep -q "WangControlNativePlugin"
+          echo "[ios] Verified WangControlNativePlugin symbol present in arm64 binary."
+
+          mkdir -p "$PWD/release-assets-ios" "$PWD/ios-ipa-stage/Payload"
+          cp -R "$APP_SRC" "$PWD/ios-ipa-stage/Payload/App.app"
+          IPA_NAME="WangControl-${VER}-ios-unsigned.ipa"
+          IPA_DST="$PWD/release-assets-ios/${IPA_NAME}"
+          (cd "$PWD/ios-ipa-stage" && zip -qry "$IPA_DST" Payload)
+          unzip -t "$IPA_DST" >/dev/null
+          ls -lh "$IPA_DST"
+
+          IPA_SIZE=$(stat -f%z "$IPA_DST")
+          NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            const ipaName = process.argv[2];
+            const size = Number(process.argv[3]);
+            const iso = process.argv[4];
+            const dlUrl = `https://github.com/wwintj/wangcontrol/releases/download/v${ver}/${ipaName}`;
+            const source = {
+              name: "WANG Control iOS",
+              identifier: "com.wangcontrol.desktop.source",
+              subtitle: "私有全权限跨平台远控（iPhone & iPad 通用）",
+              website: "https://github.com/wwintj/wangcontrol",
+              iconURL: "https://raw.githubusercontent.com/wwintj/wangcontrol/main/desktop/build/icon.png",
+              apps: [
+                {
+                  name: "WANG Control",
+                  bundleIdentifier: "com.wangcontrol.desktop",
+                  developerName: "WANG Control",
+                  subtitle: "端到端加密远程桌面 / 终端 / 文件 / 内网网页穿透",
+                  localizedDescription: "WANG Control 私有全权限远程控制 iOS / iPadOS 通用主控端：支持 VideoToolbox 硬解 H.264/H.265、局域网/IPv6/P2P/多中转智能连接、iPad 妙控键盘 ⌘→Ctrl 映射、内网 UNRAID/路由网页穿透与端到端加密配置库扫码同步。",
+                  iconURL: "https://raw.githubusercontent.com/wwintj/wangcontrol/main/desktop/build/icon.png",
+                  tintColor: "#3b82f6",
+                  versions: [
+                    {
+                      version: ver,
+                      date: iso,
+                      size: size,
+                      downloadURL: dlUrl,
+                      minOSVersion: "16.4",
+                      localizedDescription: `WANG Control v${ver} (iPhone & iPad 通用无签 IPA)`
+                    }
+                  ],
+                  appPermissions: {
+                    entitlements: [],
+                    privacy: {
+                      NSLocalNetworkUsageDescription: "自动发现并高速直连家庭局域网内的 Windows / UNRAID / Ubuntu 设备",
+                      NSCameraUsageDescription: "扫描配对二维码同步中转节点与端到端加密配置库"
+                    }
+                  }
+                }
+              ]
+            };
+            fs.writeFileSync("release-assets-ios/wangcontrol-ios-source.json", JSON.stringify(source, null, 2));
+          ' "$VER" "$IPA_NAME" "$IPA_SIZE" "$NOW_ISO"
+          cat release-assets-ios/wangcontrol-ios-source.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-client
+          path: |
+            release-assets-ios/*.ipa
+            release-assets-ios/wangcontrol-ios-source.json
+
   publish:
     name: Publish GitHub Release
-    needs: [build-go, build-mac, build-win-client, build-android]
+    needs: [build-go, build-mac, build-win-client, build-android, build-ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -210,6 +323,12 @@ jobs:
             - **Android 手机 / 平板主控端（通用 APK，免谷歌服务，支持覆盖升级）**：
               - 直接下载并安装下方 **`WangControl-x.x.x-android.apk`**，打开后点击 **「扫码快速同步」**，扫一下电脑端 **「偏好设置 → 同步与备份 → 生成配对二维码」** 即可 3 秒自动导入全部中转节点与端到端加密配置库！
               - 支持手机默认 **虚拟触控板** / 平板默认 **直触屏幕** 一键切换、双指捏合缩放、长按右键、中英文输入法桥接、VPS 概览/流量/终端快捷栏/文件直存 `Downloads/WangControl/`、内网 WebUI 穿透与应用内一键检查更新。
+
+            - **iOS / iPadOS 主控端（iPhone + iPad 通用无签 IPA，最低 iOS 16.4+）**：
+              - **方式 A（个人证书 / Feather / 轻松签 / SideStore 直接签装）**：下载下方 **`WangControl-x.x.x-ios-unsigned.ipa`** 导入签名工具安装（零受限 Entitlement，兼容任意个人 UDID 证书与免费 Apple ID，支持修改 Bundle ID 后正常运行）。
+              - **方式 B（一键添加自动更新软件源）**：在 **Feather / SideStore / AltStore** 中添加源地址：
+                `https://github.com/wwintj/wangcontrol/releases/latest/download/wangcontrol-ios-source.json`
+              - 完整支持 Apple VideoToolbox 硬解（AVCC/HVCC）、iPad 妙控键盘 `⌘→Ctrl` 映射、局域网发现直连、Keychain 硬件加密、文件直存「文件 App → 我的 iPhone/iPad → WANG Control」、UNRAID/路由器内网网页原生穿透与二维码秒级同步。
 
             - **从旧版 TimControl (v0.6.x) 一键无损迁移（Linux VPS / Ubuntu VM）**：
               ```bash

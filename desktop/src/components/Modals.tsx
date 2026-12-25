@@ -42,7 +42,7 @@ import {
 } from '../lib/connection';
 import { DetectedCert, DeviceInfo, RelayEnvInfo } from '../lib/protocol';
 import { isUnraidDevice } from '../lib/regions';
-import { isAndroidNative } from '../lib/platform';
+import { isCapacitorNative } from '../lib/platform';
 import {
   computeKeepLoopbackForHost,
   findSelfRelayEntry,
@@ -344,7 +344,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSave,
   onClose,
 }) => {
-  const isAndroid = isAndroidNative();
+  const isMobileNative = isCapacitorNative();
   const initialRelays = resolveRelayList(settings.relays, settings.relayUrl, settings.relaySecret);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [form, setForm] = useState<AppSettings>({ ...settings, relays: initialRelays });
@@ -1113,7 +1113,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const paneMeta: Record<SettingsTab, { title: string; subtitle: string }> = {
     security: {
       title: '安全与操控',
-      subtitle: isAndroid
+      subtitle: isMobileNative
         ? '管理默认端到端加密访问密钥与手机/平板触控横屏习惯'
         : '管理默认端到端加密访问密钥与 Mac 远程键位映射习惯',
     },
@@ -1126,7 +1126,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     },
     sync: {
       title: '端到端加密同步与备份',
-      subtitle: isAndroid
+      subtitle: isMobileNative
         ? '手机 / 平板扫码配对与多中转端到端加密实时同步'
         : 'Mac ↔ Windows 自动秒级同步，支持多中转镜像、Google 云盘授权与本地云盘双写',
     },
@@ -1386,7 +1386,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {isAndroid ? (
+                {isMobileNative ? (
                   <div className="settings-group-card">
                     <div className="settings-group-head">
                       <div className="settings-group-title">
@@ -2264,8 +2264,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {updateInfo?.hasUpdate
                       ? window.wangcontrol?.platform === 'android'
                         ? `检测到新版本 v${updateInfo.latestVersion}，点击直接下载 APK 并调起系统覆盖更新`
+                        : window.wangcontrol?.platform === 'ios'
+                        ? `检测到新版本 v${updateInfo.latestVersion}，点击下载新版 .ipa 后导入 Feather / 轻松签 / SideStore 覆盖更新`
                         : `检测到新版本 v${updateInfo.latestVersion}，支持自动安装并保留本地网络权限`
-                      : '支持 Mac / Windows / Android 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
+                      : '支持 Mac / Windows / Android / iOS 主控端与远程 Windows / Linux / macOS 被控端一键在线升级'}
                   </div>
                 </div>
 

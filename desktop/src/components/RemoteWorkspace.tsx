@@ -98,7 +98,7 @@ import { ServerMonitor } from './ServerMonitor';
 import { TrafficAnalytics } from './TrafficAnalytics';
 import { SettingsTab } from './Modals';
 import { TouchControlBar, TouchControlMode } from './TouchControlBar';
-import { isCoarsePointerDevice, isNarrowViewport } from '../lib/platform';
+import { isAndroidNative, isCoarsePointerDevice, isIOSNative, isNarrowViewport } from '../lib/platform';
 
 interface RemoteWorkspaceProps {
   tab: OpenTab;
@@ -332,10 +332,11 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
   const initialIsMacHost = (tab.device.os || '').toLowerCase() === 'darwin';
   const isWindowsHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'windows';
   const isMacHost = (hostInfo?.os || tab.device.os || '').toLowerCase() === 'darwin';
+  const hasAppleCmdKey = isMac || isIOSNative();
   const [keymapMode, setKeymapMode] = useState<MacKeymapMode>(() => {
     if (initialIsMacHost) {
-      // Mac -> Mac defaults to native Command passthrough; Win -> Mac defaults to Ctrl -> Command!
-      return isMac ? 'raw' : 'cmd-to-ctrl';
+      // Mac / iPad Magic Keyboard -> Mac defaults to native Command passthrough; Win -> Mac defaults to Ctrl -> Command!
+      return hasAppleCmdKey ? 'raw' : 'cmd-to-ctrl';
     }
     return settings.macKeymapMode;
   });
@@ -2953,7 +2954,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
     if (e.repeat && isPureModifierCode(e.code)) {
       return;
     }
-    const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode, isMacHost);
+    const mappedCode = mapKeyboardCode(e.code, hasAppleCmdKey, keymapMode, isMacHost);
     const mods = {
       ctrl: e.ctrlKey,
       alt: e.altKey,
@@ -3021,7 +3022,7 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
       e.preventDefault();
     }
     e.stopPropagation();
-    const mappedCode = mapKeyboardCode(e.code, isMac, keymapMode, isMacHost);
+    const mappedCode = mapKeyboardCode(e.code, hasAppleCmdKey, keymapMode, isMacHost);
     const mods = {
       ctrl: e.ctrlKey,
       alt: e.altKey,
@@ -3934,9 +3935,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
 
   useEffect(() => {
     if (isMacHost && !userToggledKeymapRef.current) {
-      setKeymapMode(isMac ? 'raw' : 'cmd-to-ctrl');
+      setKeymapMode(hasAppleCmdKey ? 'raw' : 'cmd-to-ctrl');
     }
-  }, [isMacHost, isMac]);
+  }, [isMacHost, hasAppleCmdKey]);
   const scaleLabel = winScalePct > 0 ? `${winScalePct}%` : '缩放';
 
   const toggleScaleMenu = () => {
@@ -4667,7 +4668,9 @@ export const RemoteWorkspace: React.FC<RemoteWorkspaceProps> = ({
               <div className="ver-compare-divider" />
 
               <div className="ver-compare-row">
-                <span className="ver-compare-label">本机{isMac ? ' Mac ' : ''}客户端</span>
+                <span className="ver-compare-label">
+                  本机{isMac ? ' Mac ' : isIOSNative() ? ' iOS ' : isAndroidNative() ? ' Android ' : ''}客户端
+                </span>
                 <div className="ver-compare-vals">
                   <span className="ver-chip muted">v{currentClientVer || '未知'}</span>
                   {effectiveLatest && (

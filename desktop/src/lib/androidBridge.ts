@@ -2,6 +2,7 @@ import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core
 import { DeviceInfo } from './protocol';
 import { base64ToBytes, bytesToBase64 } from './protocol';
 import {
+  DirectHostProbeResult,
   LanHostProbeResult,
   LocalLanMediumInfo,
   MainEmbeddedWebState,
@@ -21,9 +22,14 @@ interface WangControlNativePlugin {
     port: number;
     timeoutMs: number;
   }): Promise<LanHostProbeResult>;
+  probeDirectHost?(opts: {
+    host: string;
+    port: number;
+    timeoutMs: number;
+  }): Promise<DirectHostProbeResult>;
   getLanMedium(opts: { targetIp?: string }): Promise<LocalLanMediumInfo>;
-  readClipboard(): Promise<{ text: string }>;
-  writeClipboard(opts: { text: string }): Promise<void>;
+  readClipboard(): Promise<{ text: string; image_base64?: string; image_mime?: string }>;
+  writeClipboard(opts: { text?: string; image_base64?: string }): Promise<void>;
   dlOpen(opts: { fileName: string; subDir?: string }): Promise<{ ok: boolean; id?: number; path?: string; error?: string }>;
   dlWrite(opts: { id: number; dataBase64: string }): Promise<{ ok: boolean; error?: string }>;
   dlClose(opts: { id: number; abort?: boolean }): Promise<{ ok: boolean }>;
@@ -117,21 +123,27 @@ const Native = registerPlugin<WangControlNativePlugin>('WangControlNative');
 let initialized = false;
 
 /**
- * Installs a drop-in `window.wangcontrol` bridge backed by our native Kotlin Capacitor plugin
- * when running inside the Android APK. On Electron (macOS/Windows), `window.wangcontrol` is
- * already exposed by preload.ts and this function is a complete no-op.
+ * Installs a drop-in `window.wangcontrol` bridge backed by our native Capacitor plugin
+ * on BOTH Android (Java) and iOS (Swift). On Electron (macOS/Windows), `window.wangcontrol`
+ * is already exposed by preload.ts and this function is a complete no-op.
  */
-export function initAndroidBridge(): void {
+export function initMobileBridge(): void {
   if (initialized) return;
   if (window.wangcontrol) return;
-  let isAndroid = false;
+  let nativePlatform: 'android' | 'ios' | '' = '';
   try {
-    isAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+    if (Capacitor.isNativePlatform()) {
+      const p = Capacitor.getPlatform();
+      if (p === 'android' || p === 'ios') {
+        nativePlatform = p;
+      }
+    }
   } catch {
     return;
   }
-  if (!isAndroid) return;
+  if (!nativePlatform) return;
   initialized = true;
+  const isIOS = nativePlatform === 'ios';
 
   const networkListeners = new Set<() => void>();
   const fullscreenListeners = new Set<(isFs: boolean) => void>();
@@ -197,25 +209,24 @@ export function initAndroidBridge(): void {
     });
   });
 
-  // Note: `wsOpen` is intentionally omitted on Android so connection.ts uses Chromium's
-  // native C++ WebSocket directly (http://localhost Secure Context + usesCleartextTraffic=true),
-  // avoiding Java<->JS base64 bridge overhead during high-framerate H.264/H.265 video streaming.
+  // Note: `wsOpen` is intentionally omitted on Android & iOS so connection.ts uses the native
+  // WebView WebSocket directly (avoiding JS<->Native base64 bridge overhead during 60fps video).
   window.wangcontrol = {
-    platform: 'android',
+    platform: nativePlatform,
     getVersion: async () => {
       try {
         const res = await Native.getVersion();
-        return res.version || '1.6.43';
+        return res.version || '1.6.44';
       } catch {
-        return '1.6.43';
+        return '1.6.44';
       }
     },
     getHostname: async () => {
       try {
         const res = await Native.getHostname();
-        return res.hostname || 'Android';
+        return res.hostname || (isIOS ? 'iPhone' : 'Android');
       } catch {
-        return 'Android';
+        return isIOS ? 'iPhone' : 'Android';
       }
     },
     discoverLAN: async (knownTargets) => {
@@ -239,6 +250,20 @@ export function initAndroidBridge(): void {
         };
       }
     },
+    ...(isIOS
+      ? {
+          probeDirectHost: async (host: string, port = 17890, timeoutMs = 2500) => {
+            try {
+              if (Native.probeDirectHost) {
+                return await Native.probeDirectHost({ host, port, timeoutMs });
+              }
+            } catch {
+              // ignore
+            }
+            return { reachable: false, rttMs: null, error: '探测失败' };
+          },
+        }
+      : {}),
     getLanMedium: async (targetIp) => {
       try {
         return await Native.getLanMedium({ targetIp });
@@ -246,7 +271,10 @@ export function initAndroidBridge(): void {
         return { medium: 'unknown', iface: '', portName: '' };
       }
     },
-    openRDP: async () => ({ ok: false, error: 'Android 端请直接使用内置端到端加密桌面控制' }),
+    openRDP: async () => ({
+      ok: false,
+      error: isIOS ? 'iOS 端请直接使用内置端到端加密桌面控制' : 'Android 端请直接使用内置端到端加密桌面控制',
+    }),
     readClipboard: async () => {
       try {
         const res = await Native.readClipboard();
@@ -265,15 +293,24 @@ export function initAndroidBridge(): void {
     readClipboardPayload: async () => {
       try {
         const res = await Native.readClipboard();
-        return { text: res.text || '' };
+        const out: { text?: string; image_base64?: string; image_mime?: string } = {};
+        if (res.text) out.text = res.text;
+        if (res.image_base64) {
+          out.image_base64 = res.image_base64;
+          out.image_mime = res.image_mime || 'image/png';
+        }
+        return out;
       } catch {
         return {};
       }
     },
     writeClipboardPayload: async (payload) => {
-      if (payload?.text) {
+      if (payload?.text || (isIOS && payload?.image_base64)) {
         try {
-          await Native.writeClipboard({ text: payload.text });
+          await Native.writeClipboard({
+            text: payload.text,
+            image_base64: isIOS ? payload.image_base64 : undefined,
+          });
         } catch {
           // ignore
         }
@@ -413,3 +450,6 @@ export function initAndroidBridge(): void {
     kiwivmCall: async (opts) => Native.kiwivmCall(opts),
   };
 }
+
+/** Backwards-compatible alias kept for existing imports. */
+export const initAndroidBridge = initMobileBridge;

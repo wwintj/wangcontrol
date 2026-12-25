@@ -1,10 +1,202 @@
-// Hardware-accelerated H.264 & HEVC (H.265) Annex-B decoder using Electron/Chromium native WebCodecs VideoDecoder
-// (uses Apple VideoToolbox on macOS Silicon/Intel and DXVA/D3D11 on Windows).
+// Hardware-accelerated H.264 & HEVC (H.265) decoder using WebCodecs VideoDecoder
+// (Apple VideoToolbox on macOS & iOS/iPadOS, MediaCodec on Android, DXVA/D3D11 on Windows).
+// Automatically uses Annex-B on Chromium/Electron and length-prefixed AVCC/HVCC (with avcC/hvcC
+// description records) on iOS/iPadOS WKWebView & Safari WebKit for 100% VideoToolbox compatibility.
+
+import { isIOSNative } from './platform';
 
 type AnnexBDecoderConfig = VideoDecoderConfig & {
   avc?: { format: 'annexb' | 'avc' };
   hevc?: { format: 'annexb' | 'hevc' };
 };
+
+function isWebKitEngine(): boolean {
+  if (isIOSNative()) return true;
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /AppleWebKit/i.test(ua) && !/Chrome|Chromium|Edg|Electron/i.test(ua);
+}
+
+function splitAnnexBNALUs(data: Uint8Array): Uint8Array[] {
+  const nalus: Uint8Array[] = [];
+  const len = data.byteLength;
+  let i = 0;
+  let naluStart = -1;
+  while (i < len) {
+    let scLen = 0;
+    if (i + 2 < len && data[i] === 0 && data[i + 1] === 0) {
+      if (data[i + 2] === 1) scLen = 3;
+      else if (i + 3 < len && data[i + 2] === 0 && data[i + 3] === 1) scLen = 4;
+    }
+    if (scLen > 0) {
+      if (naluStart >= 0 && i > naluStart) {
+        nalus.push(data.subarray(naluStart, i));
+      }
+      i += scLen;
+      naluStart = i;
+      continue;
+    }
+    i += 1;
+  }
+  if (naluStart >= 0 && naluStart < len) {
+    nalus.push(data.subarray(naluStart, len));
+  }
+  return nalus;
+}
+
+function stripEmulationPrevention(src: Uint8Array): Uint8Array {
+  const out = new Uint8Array(src.byteLength);
+  let j = 0;
+  let zeros = 0;
+  for (let i = 0; i < src.byteLength; i++) {
+    const b = src[i];
+    if (zeros === 2 && b === 0x03) {
+      zeros = 0;
+      continue;
+    }
+    out[j++] = b;
+    zeros = b === 0 ? zeros + 1 : 0;
+  }
+  return out.subarray(0, j);
+}
+
+function buildAvcC(spsList: Uint8Array[], ppsList: Uint8Array[]): Uint8Array | null {
+  if (spsList.length === 0 || ppsList.length === 0 || spsList[0].byteLength < 4) return null;
+  const sps0 = spsList[0];
+  let total = 6 + 1; // 6-byte header + 1-byte numOfPPS
+  for (const s of spsList) total += 2 + s.byteLength;
+  for (const p of ppsList) total += 2 + p.byteLength;
+  const buf = new Uint8Array(total);
+  let o = 0;
+  buf[o++] = 0x01; // configurationVersion
+  buf[o++] = sps0[1]; // AVCProfileIndication
+  buf[o++] = sps0[2]; // profile_compatibility
+  buf[o++] = sps0[3]; // AVCLevelIndication
+  buf[o++] = 0xff; // 6 bits reserved (1) + 2 bits lengthSizeMinusOne (3 -> 4 bytes)
+  buf[o++] = 0xe0 | (spsList.length & 0x1f);
+  for (const s of spsList) {
+    buf[o++] = (s.byteLength >> 8) & 0xff;
+    buf[o++] = s.byteLength & 0xff;
+    buf.set(s, o);
+    o += s.byteLength;
+  }
+  buf[o++] = ppsList.length & 0xff;
+  for (const p of ppsList) {
+    buf[o++] = (p.byteLength >> 8) & 0xff;
+    buf[o++] = p.byteLength & 0xff;
+    buf.set(p, o);
+    o += p.byteLength;
+  }
+  return buf;
+}
+
+function buildHvcC(
+  vpsList: Uint8Array[],
+  spsList: Uint8Array[],
+  ppsList: Uint8Array[]
+): { description: Uint8Array; codec?: string } | null {
+  if (vpsList.length === 0 || spsList.length === 0 || ppsList.length === 0) return null;
+  const sps0 = spsList[0];
+  if (sps0.byteLength < 15) return null;
+  // HEVC NALU header is 2 bytes; strip emulation prevention from RBSP before reading profile_tier_level
+  const rbsp = stripEmulationPrevention(sps0.subarray(2));
+  if (rbsp.byteLength < 13) return null;
+
+  const maxSubLayersMinus1 = (rbsp[0] >> 1) & 0x07;
+  const temporalIdNested = rbsp[0] & 0x01;
+  const ptlByte0 = rbsp[1]; // general_profile_space(2) | general_tier_flag(1) | general_profile_idc(5)
+  const generalTierFlag = (ptlByte0 >> 5) & 0x01;
+  const generalProfileIdc = ptlByte0 & 0x1f;
+  const generalLevelIdc = rbsp[12];
+
+  const arrays: Array<{ type: number; units: Uint8Array[] }> = [
+    { type: 32, units: vpsList },
+    { type: 33, units: spsList },
+    { type: 34, units: ppsList },
+  ];
+  let total = 23;
+  for (const arr of arrays) {
+    total += 3; // array_completeness+nal_type (1) + numNalus (2)
+    for (const u of arr.units) total += 2 + u.byteLength;
+  }
+  const buf = new Uint8Array(total);
+  let o = 0;
+  buf[o++] = 0x01; // configurationVersion
+  buf[o++] = ptlByte0;
+  buf[o++] = rbsp[2];
+  buf[o++] = rbsp[3];
+  buf[o++] = rbsp[4];
+  buf[o++] = rbsp[5];
+  buf[o++] = rbsp[6];
+  buf[o++] = rbsp[7];
+  buf[o++] = rbsp[8];
+  buf[o++] = rbsp[9];
+  buf[o++] = rbsp[10];
+  buf[o++] = rbsp[11];
+  buf[o++] = generalLevelIdc;
+  buf[o++] = 0xf0; // min_spatial_segmentation_idc hi
+  buf[o++] = 0x00; // min_spatial_segmentation_idc lo
+  buf[o++] = 0xfc; // parallelismType = 0
+  buf[o++] = 0xfd; // chromaFormat = 1 (4:2:0)
+  buf[o++] = 0xf8; // bitDepthLumaMinus8 = 0 (8-bit)
+  buf[o++] = 0xf8; // bitDepthChromaMinus8 = 0 (8-bit)
+  buf[o++] = 0x00; // avgFrameRate hi
+  buf[o++] = 0x00; // avgFrameRate lo
+  buf[o++] = ((maxSubLayersMinus1 + 1) << 3) | (temporalIdNested << 2) | 0x03; // 4-byte lengthSizeMinusOne=3
+  buf[o++] = arrays.length;
+  for (const arr of arrays) {
+    buf[o++] = 0x80 | (arr.type & 0x3f); // array_completeness = 1
+    buf[o++] = (arr.units.length >> 8) & 0xff;
+    buf[o++] = arr.units.length & 0xff;
+    for (const u of arr.units) {
+      buf[o++] = (u.byteLength >> 8) & 0xff;
+      buf[o++] = u.byteLength & 0xff;
+      buf.set(u, o);
+      o += u.byteLength;
+    }
+  }
+  const tierChar = generalTierFlag ? 'H' : 'L';
+  const codec = `hvc1.${generalProfileIdc}.6.${tierChar}${generalLevelIdc}.B0`;
+  return { description: buf, codec };
+}
+
+function nalusToLengthPrefixedSample(nalus: Uint8Array[], isHEVC: boolean): Uint8Array {
+  const kept: Uint8Array[] = [];
+  let total = 0;
+  for (const n of nalus) {
+    if (n.byteLength === 0) continue;
+    if (isHEVC) {
+      const nt = (n[0] >> 1) & 0x3f;
+      if (nt === 32 || nt === 33 || nt === 34 || nt === 35) continue; // VPS, SPS, PPS, AUD
+    } else {
+      const nt = n[0] & 0x1f;
+      if (nt === 7 || nt === 8 || nt === 9) continue; // SPS, PPS, AUD
+    }
+    kept.push(n);
+    total += 4 + n.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const n of kept) {
+    const l = n.byteLength;
+    out[o++] = (l >>> 24) & 0xff;
+    out[o++] = (l >>> 16) & 0xff;
+    out[o++] = (l >>> 8) & 0xff;
+    out[o++] = l & 0xff;
+    out.set(n, o);
+    o += l;
+  }
+  return out;
+}
+
+function hashBytesShort(b: Uint8Array): string {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < b.byteLength; i++) {
+    h ^= b[i];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `${b.byteLength}:${h.toString(16)}`;
+}
 
 let hevcProbePromise: Promise<string | null> | null = null;
 let hevcCachedSupported: boolean | null = null;
@@ -13,6 +205,7 @@ async function probeSupportedHEVCCodec(): Promise<string | null> {
   if (typeof VideoDecoder === 'undefined' || typeof VideoDecoder.isConfigSupported !== 'function') {
     return null;
   }
+  const webKit = isWebKitEngine();
   const candidates = [
     'hvc1.1.6.L156.B0', // HEVC Main Level 5.2 (4K 120fps native Apple Silicon VideoToolbox!)
     'hev1.1.6.L156.B0',
@@ -23,14 +216,22 @@ async function probeSupportedHEVCCodec(): Promise<string | null> {
   ];
   for (const codec of candidates) {
     try {
-      const cfg: AnnexBDecoderConfig = {
-        codec,
-        codedWidth: 3840,
-        codedHeight: 2160,
-        optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-hardware',
-        hevc: { format: 'annexb' },
-      };
+      const cfg: AnnexBDecoderConfig = webKit
+        ? {
+            codec,
+            codedWidth: 1920,
+            codedHeight: 1080,
+            optimizeForLatency: true,
+            hardwareAcceleration: 'prefer-hardware',
+          }
+        : {
+            codec,
+            codedWidth: 3840,
+            codedHeight: 2160,
+            optimizeForLatency: true,
+            hardwareAcceleration: 'prefer-hardware',
+            hevc: { format: 'annexb' },
+          };
       const res = await VideoDecoder.isConfigSupported(cfg);
       if (res?.supported) {
         return codec;
@@ -48,6 +249,7 @@ export class WebCodecsH264Decoder {
   private lastTimestampUs = 0;
   private awaitingKeyframe = true;
   private preferSoftware = false;
+  private useLengthPrefixed = isWebKitEngine();
   private activeHEVC = false;
   private hevcCodecString = 'hvc1.1.6.L156.B0';
   private consecutiveErrors = 0;
@@ -162,9 +364,63 @@ export class WebCodecsH264Decoder {
     }
   }
 
-  private ensureConfigured(width: number, height: number, isHEVC: boolean, annexB: Uint8Array): boolean {
+  private ensureConfigured(
+    width: number,
+    height: number,
+    isHEVC: boolean,
+    annexB: Uint8Array,
+    preSplitNalus?: Uint8Array[]
+  ): boolean {
+    let description: Uint8Array | undefined;
+    let descHash = '';
+    let detectedHevcCodec = '';
+
+    if (this.useLengthPrefixed) {
+      const nalus = preSplitNalus ?? splitAnnexBNALUs(annexB);
+      if (isHEVC) {
+        const vps: Uint8Array[] = [];
+        const sps: Uint8Array[] = [];
+        const pps: Uint8Array[] = [];
+        for (const n of nalus) {
+          if (n.byteLength < 2) continue;
+          const nt = (n[0] >> 1) & 0x3f;
+          if (nt === 32) vps.push(n);
+          else if (nt === 33) sps.push(n);
+          else if (nt === 34) pps.push(n);
+        }
+        const built = buildHvcC(vps, sps, pps);
+        if (built) {
+          description = built.description;
+          descHash = hashBytesShort(built.description);
+          if (built.codec) detectedHevcCodec = built.codec;
+        } else if (this.decoder && this.decoder.state === 'configured' && this.activeHEVC) {
+          return true;
+        } else {
+          return false;
+        }
+      } else {
+        const sps: Uint8Array[] = [];
+        const pps: Uint8Array[] = [];
+        for (const n of nalus) {
+          if (n.byteLength < 2) continue;
+          const nt = n[0] & 0x1f;
+          if (nt === 7) sps.push(n);
+          else if (nt === 8) pps.push(n);
+        }
+        const avcC = buildAvcC(sps, pps);
+        if (avcC) {
+          description = avcC;
+          descHash = hashBytesShort(avcC);
+        } else if (this.decoder && this.decoder.state === 'configured' && !this.activeHEVC) {
+          return true;
+        } else {
+          return false;
+        }
+      }
+    }
+
     const codec = isHEVC
-      ? this.hevcCodecString
+      ? detectedHevcCodec || this.hevcCodecString
       : this.extractH264CodecString(annexB) || (this.decoder?.state === 'configured' && !this.activeHEVC ? '' : 'avc1.640033');
 
     // If already configured for this codec family and IDR lacks inline SPS, keep existing config intact
@@ -173,7 +429,8 @@ export class WebCodecsH264Decoder {
     }
     const resolvedCodec = codec || 'avc1.640033';
     const accel = this.preferSoftware ? 'prefer-software' : 'prefer-hardware';
-    const key = `${isHEVC ? 'hevc' : 'h264'}:${resolvedCodec}:${width}x${height}:${accel}`;
+    const fmtTag = this.useLengthPrefixed ? `lp:${descHash}` : 'annexb';
+    const key = `${isHEVC ? 'hevc' : 'h264'}:${resolvedCodec}:${width}x${height}:${accel}:${fmtTag}`;
     if (this.decoder && this.decoder.state === 'configured' && this.configuredKey === key) {
       return true;
     }
@@ -206,20 +463,34 @@ export class WebCodecsH264Decoder {
           this.handleDecoderError(err instanceof Error ? err.message : String(err));
         },
       });
-      const cfg: AnnexBDecoderConfig = {
-        codec: resolvedCodec,
-        codedWidth: width,
-        codedHeight: height,
-        optimizeForLatency: true,
-        hardwareAcceleration: accel,
-        ...(isHEVC ? { hevc: { format: 'annexb' } } : { avc: { format: 'annexb' } }),
-      };
+      const cfg: AnnexBDecoderConfig = this.useLengthPrefixed
+        ? {
+            codec: resolvedCodec,
+            codedWidth: width,
+            codedHeight: height,
+            optimizeForLatency: true,
+            hardwareAcceleration: accel,
+            description,
+          }
+        : {
+            codec: resolvedCodec,
+            codedWidth: width,
+            codedHeight: height,
+            optimizeForLatency: true,
+            hardwareAcceleration: accel,
+            ...(isHEVC ? { hevc: { format: 'annexb' } } : { avc: { format: 'annexb' } }),
+          };
       this.decoder.configure(cfg);
       this.configuredKey = key;
       this.activeHEVC = isHEVC;
       this.awaitingKeyframe = true;
       return true;
     } catch (err) {
+      // If Annex-B configure threw on a WebKit/non-Chromium engine, seamlessly retry in AVCC/HVCC mode once!
+      if (!this.useLengthPrefixed) {
+        this.useLengthPrefixed = true;
+        return this.ensureConfigured(width, height, isHEVC, annexB, preSplitNalus);
+      }
       console.warn(`[wangcontrol] WebCodecs ${isHEVC ? 'HEVC' : 'H.264'} configure failed:`, err);
       this.handleDecoderError(`${resolvedCodec}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
@@ -281,13 +552,14 @@ export class WebCodecsH264Decoder {
       }
     }
 
+    const preSplitNalus = this.useLengthPrefixed ? splitAnnexBNALUs(annexB) : undefined;
     if (isKeyframe || this.activeHEVC !== isHEVC) {
       if (!isKeyframe) {
         this.awaitingKeyframe = true;
         this.noteSkippedDeltaWhileAwaitingKey();
         return;
       }
-      if (!this.ensureConfigured(width, height, isHEVC, annexB)) return;
+      if (!this.ensureConfigured(width, height, isHEVC, annexB, preSplitNalus)) return;
       this.awaitingKeyframe = false;
       this.skippedWhileAwaitingKey = 0;
     }
@@ -327,10 +599,16 @@ export class WebCodecsH264Decoder {
       const nowUs = Math.round(performance.now() * 1000);
       const tsUs = nowUs > this.lastTimestampUs ? nowUs : this.lastTimestampUs + 1000;
       this.lastTimestampUs = tsUs;
+      let payload = annexB;
+      if (this.useLengthPrefixed) {
+        const nalus = preSplitNalus ?? splitAnnexBNALUs(annexB);
+        payload = nalusToLengthPrefixedSample(nalus, isHEVC);
+        if (payload.byteLength === 0) return;
+      }
       const chunk = new EncodedVideoChunk({
         type: isKeyframe ? 'key' : 'delta',
         timestamp: tsUs,
-        data: annexB,
+        data: payload,
       });
       this.decoder.decode(chunk);
       this.chunksSinceOutput += 1;
@@ -378,6 +656,7 @@ export class WebCodecsH264Decoder {
     this.silentStallCount = 0;
     this.highQueueSince = 0;
     this.preferSoftware = false;
+    this.useLengthPrefixed = isWebKitEngine();
     this.consecutiveErrors = 0;
     this.fallbackTriggered = false;
   }

@@ -62,7 +62,7 @@ import { VpsProviderModal } from './components/VpsProviderModal';
 import { QrPairingModal } from './components/QrPairingModal';
 import { WebuiAuthModal } from './components/WebuiAuthModal';
 import { mergePairingIntoSettings, MobilePairingPayload } from './lib/pairing';
-import { isAndroidNative, isCoarsePointerDevice, isNarrowViewport, isPhoneShellViewport } from './lib/platform';
+import { isAndroidNative, isCapacitorNative, isCoarsePointerDevice, isIOSNative, isNarrowViewport, isPhoneShellViewport } from './lib/platform';
 import { isVersionOlder } from './lib/version';
 import {
   AddManualModal,
@@ -264,8 +264,10 @@ export const App: React.FC = () => {
   const [windowFullscreen, setWindowFullscreen] = useState(false);
   const [narrowScreen, setNarrowScreen] = useState(() => isPhoneShellViewport());
   const [mobilePage, setMobilePage] = useState<'hosts' | 'fleet' | 'settings' | 'session'>('hosts');
-  const [sidebarHidden, setSidebarHidden] = useState(() => isNarrowViewport() && !isAndroidNative());
+  const [sidebarHidden, setSidebarHidden] = useState(() => isNarrowViewport() && !isCapacitorNative());
   const isAndroid = isAndroidNative();
+  const isIOS = isIOSNative();
+  const isMobileNative = isCapacitorNative();
   const isTouchEnv = isCoarsePointerDevice();
 
   useEffect(() => {
@@ -936,8 +938,11 @@ export const App: React.FC = () => {
       if (!active) return;
       if (hostName) {
         const plat = (window.wangcontrol?.platform || '').toLowerCase();
+        const isIOSClient = isIOSNative() || plat === 'ios';
         const isAndroidClient = isAndroidNative() || plat === 'android';
-        const osTag = isAndroidClient
+        const osTag = isIOSClient
+          ? 'iOS'
+          : isAndroidClient
           ? 'Android'
           : isMac
           ? 'macOS'
@@ -945,8 +950,8 @@ export const App: React.FC = () => {
           ? 'Linux'
           : 'Windows';
         const curLabel = syncMetaRef.current.clientLabel || '';
-        const shouldHealAndroid = isAndroidClient && curLabel === `${hostName} (Windows)`;
-        if (!curLabel || curLabel.endsWith('主控端') || shouldHealAndroid) {
+        const shouldHealMobile = (isAndroidClient || isIOSClient) && curLabel === `${hostName} (Windows)`;
+        if (!curLabel || curLabel.endsWith('主控端') || shouldHealMobile) {
           updateSyncMeta({ clientLabel: `${hostName} (${osTag})` });
         }
       }
@@ -2928,7 +2933,7 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''} ${narrowScreen ? 'is-mobile-narrow' : ''} ${showMobileBottomNav ? 'has-mobile-bottom-nav' : ''} ${isAndroid ? 'is-android' : ''} ${isTouchEnv ? 'is-touch' : ''}`}
+      className={`app-shell ${windowFullscreen ? 'is-fullscreen' : ''} ${narrowScreen ? 'is-mobile-narrow' : ''} ${showMobileBottomNav ? 'has-mobile-bottom-nav' : ''} ${isMobileNative ? 'is-mobile-native' : ''} ${isAndroid ? 'is-android' : ''} ${isIOS ? 'is-ios' : ''} ${isTouchEnv ? 'is-touch' : ''}`}
     >
       {!narrowScreen || mobileShowHosts ? (
         <Sidebar
