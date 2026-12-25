@@ -1308,7 +1308,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   openRenameGroupModal(groupName);
                 }}
                 onPointerDown={(e) => {
-                  if (e.button !== 0 || grouped.length < 2) return;
+                  if (e.pointerType === 'touch' || e.button !== 0 || grouped.length < 2) return;
                   const target = e.target as HTMLElement | null;
                   if (target?.closest?.('.group-config-btn, .group-chevron-btn, .group-rename-btn')) return;
                   const rect = e.currentTarget.getBoundingClientRect();
@@ -1611,7 +1611,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       data-drag-group={groupName}
                       className={`device-row ${isConnected ? 'connected' : ''} ${!dev.online ? 'offline' : ''} ${isActive ? 'is-active' : ''} ${isRowDragging ? 'is-dragging' : ''}`}
                       onPointerDown={(e) => {
-                        if (e.button !== 0 || items.length < 2) return;
+                        if (e.pointerType === 'touch' || e.button !== 0 || items.length < 2) return;
                         const target = e.target as HTMLElement | null;
                         if (target?.closest?.('button, [data-route-menu-trigger], [data-card-menu-trigger]')) {
                           return;

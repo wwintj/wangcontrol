@@ -52,7 +52,7 @@ jobs:
           path: release-assets/*
 
   build-mac:
-    name: Build macOS Controller (.dmg) & Native Agent (arm64 & x64)
+    name: Build macOS (.dmg), Native Agent & iOS (.ipa)
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -91,106 +91,10 @@ jobs:
         run: |
           npm install --ignore-scripts=false
           npm run dist:mac
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-client
-          path: desktop/release/*.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-agent
-          path: release-assets/*
-
-  build-win-client:
-    name: Build Windows Controller (.exe)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install dependencies & build Windows Portable
-        working-directory: desktop
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: |
-          npm install --ignore-scripts=false
-          npm run dist:win
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win-client
-          path: desktop/release/*.exe
-
-  build-android:
-    name: Build Android Controller (.apk)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-      - name: Install web dependencies & sync Capacitor Android
-        working-directory: desktop
-        run: |
-          npm install --ignore-scripts=false
-          npm run build:web
-          npx cap sync android
-      - name: Build signed Android Release APK
-        working-directory: desktop/android
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          chmod +x ./gradlew
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/wangcontrol-release.p12
-            export ANDROID_KEYSTORE_PATH="/tmp/wangcontrol-release.p12"
-            keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" | head -n 10
-            echo "[android] Release keystore loaded and verified."
-          else
-            echo "[android] WARNING: ANDROID_KEYSTORE_BASE64 secret not set, falling back to debug signing."
-          fi
-          ./gradlew assembleRelease --no-daemon
-          rm -f /tmp/wangcontrol-release.p12
-      - name: Stage & verify Android APK
-        run: |
-          VER=$(node -p "require('./desktop/package.json').version")
-          mkdir -p release-assets-android
-          APK_SRC=$(ls desktop/android/app/build/outputs/apk/release/*.apk | head -n 1)
-          APK_DST="release-assets-android/WangControl-${VER}-android.apk"
-          cp "$APK_SRC" "$APK_DST"
-          ls -lh "$APK_DST"
-          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK_DST"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-client
-          path: release-assets-android/*.apk
-
-  build-ios:
-    name: Build iOS Controller (.ipa)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install web dependencies & copy Capacitor iOS assets
-        working-directory: desktop
-        run: |
-          npm install --ignore-scripts=false
-          npm run build:web
-          npx cap copy ios
-      - name: Build unsigned iOS Release Archive (iPhone + iPad Universal)
+      - name: Copy Capacitor iOS assets & build unsigned iOS Release Archive (iPhone + iPad Universal)
         run: |
           set -euo pipefail
+          (cd desktop && npx cap copy ios)
           VER=$(node -p "require('./desktop/package.json').version")
           BUILD_NUM=$(node -e "const [a,b,c]=require('./desktop/package.json').version.split('.').map(Number); console.log(a*10000+b*100+c);")
           echo "[ios] Building WANG Control v${VER} (build ${BUILD_NUM}) for generic/platform=iOS..."
@@ -282,14 +186,96 @@ jobs:
           cat release-assets-ios/wangcontrol-ios-source.json
       - uses: actions/upload-artifact@v4
         with:
+          name: mac-client
+          path: desktop/release/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-agent
+          path: release-assets/*
+      - uses: actions/upload-artifact@v4
+        with:
           name: ios-client
           path: |
             release-assets-ios/*.ipa
             release-assets-ios/wangcontrol-ios-source.json
 
+  build-win-client:
+    name: Build Windows Controller (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies & build Windows Portable
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm install --ignore-scripts=false
+          npm run dist:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-client
+          path: desktop/release/*.exe
+
+  build-android:
+    name: Build Android Controller (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Install web dependencies & sync Capacitor Android
+        working-directory: desktop
+        run: |
+          npm install --ignore-scripts=false
+          npm run build:web
+          npx cap sync android
+      - name: Build signed Android Release APK
+        working-directory: desktop/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x ./gradlew
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/wangcontrol-release.p12
+            export ANDROID_KEYSTORE_PATH="/tmp/wangcontrol-release.p12"
+            keytool -list -keystore "$ANDROID_KEYSTORE_PATH" -storepass "$ANDROID_KEYSTORE_PASSWORD" | head -n 10
+            echo "[android] Release keystore loaded and verified."
+          else
+            echo "[android] WARNING: ANDROID_KEYSTORE_BASE64 secret not set, falling back to debug signing."
+          fi
+          ./gradlew assembleRelease --no-daemon
+          rm -f /tmp/wangcontrol-release.p12
+      - name: Stage & verify Android APK
+        run: |
+          VER=$(node -p "require('./desktop/package.json').version")
+          mkdir -p release-assets-android
+          APK_SRC=$(ls desktop/android/app/build/outputs/apk/release/*.apk | head -n 1)
+          APK_DST="release-assets-android/WangControl-${VER}-android.apk"
+          cp "$APK_SRC" "$APK_DST"
+          ls -lh "$APK_DST"
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_DST"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-client
+          path: release-assets-android/*.apk
+
   publish:
     name: Publish GitHub Release
-    needs: [build-go, build-mac, build-win-client, build-android, build-ios]
+    needs: [build-go, build-mac, build-win-client, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

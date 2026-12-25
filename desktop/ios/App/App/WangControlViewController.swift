@@ -9,6 +9,7 @@ class WangControlViewController: CAPBridgeViewController {
     var activeOrientationMask: UIInterfaceOrientationMask =
         UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
     var isImmersiveHidden: Bool = false
+    private var isKeyboardVisible: Bool = false
 
     override open func capacitorDidLoad() {
         super.capacitorDidLoad()
@@ -17,20 +18,79 @@ class WangControlViewController: CAPBridgeViewController {
 
     override open func viewDidLoad() {
         super.viewDidLoad()
+        edgesForExtendedLayout = .all
+        extendedLayoutIncludesOpaqueBars = true
         view.backgroundColor = darkBgColor
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         statusBarStyle = .lightContent
         isStatusBarVisible = true
 
-        if let wv = webView {
-            wv.isOpaque = false
-            wv.backgroundColor = darkBgColor
-            wv.allowsBackForwardNavigationGestures = false
-            wv.scrollView.backgroundColor = darkBgColor
-            wv.scrollView.bounces = false
-            wv.scrollView.alwaysBounceVertical = false
-            wv.scrollView.alwaysBounceHorizontal = false
-            wv.scrollView.isScrollEnabled = false
-            wv.scrollView.contentInsetAdjustmentBehavior = .never
+        configureLockedWebView()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillShow),
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardDidHide),
+            name: UIResponder.keyboardDidHideNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func configureLockedWebView() {
+        guard let wv = webView else { return }
+        wv.isOpaque = false
+        wv.backgroundColor = darkBgColor
+        wv.allowsBackForwardNavigationGestures = false
+        let sv = wv.scrollView
+        sv.backgroundColor = darkBgColor
+        sv.bounces = false
+        sv.alwaysBounceVertical = false
+        sv.alwaysBounceHorizontal = false
+        sv.isScrollEnabled = false
+        sv.showsVerticalScrollIndicator = false
+        sv.showsHorizontalScrollIndicator = false
+        sv.contentInsetAdjustmentBehavior = .never
+        sv.contentInset = .zero
+        sv.scrollIndicatorInsets = .zero
+        sv.minimumZoomScale = 1.0
+        sv.maximumZoomScale = 1.0
+        sv.zoomScale = 1.0
+        sv.pinchGestureRecognizer?.isEnabled = false
+    }
+
+    private func resetWebViewScrollOffset() {
+        guard let sv = webView?.scrollView else { return }
+        sv.contentInset = .zero
+        sv.scrollIndicatorInsets = .zero
+        if sv.contentOffset != .zero {
+            sv.setContentOffset(.zero, animated: false)
+        }
+    }
+
+    override open func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if !isKeyboardVisible {
+            resetWebViewScrollOffset()
+        }
+    }
+
+    @objc private func handleKeyboardWillShow() {
+        isKeyboardVisible = true
+    }
+
+    @objc private func handleKeyboardDidHide() {
+        isKeyboardVisible = false
+        DispatchQueue.main.async { [weak self] in
+            self?.resetWebViewScrollOffset()
         }
     }
 

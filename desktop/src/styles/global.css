@@ -11071,25 +11071,11 @@ body.fleet-reordering * {
    Mobile / Tablet Responsive Layouts, Touch Controls & QR Pairing
    ========================================================================= */
 
-.app-shell.is-android,
-.app-shell.is-ios {
+.app-shell.is-android {
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
-}
-
-.app-shell.is-ios {
-  -webkit-touch-callout: none;
-  -webkit-tap-highlight-color: transparent;
-  overscroll-behavior: none;
-}
-
-.app-shell.is-ios input,
-.app-shell.is-ios textarea,
-.app-shell.is-ios [contenteditable="true"] {
-  -webkit-user-select: text;
-  user-select: text;
 }
 
 .app-shell.is-touch .desktop-viewport {
@@ -11731,12 +11717,15 @@ body.fleet-reordering * {
 
 .app-shell.is-mobile-narrow {
   flex-direction: column;
+  overflow: hidden;
 }
 
 .app-shell.is-mobile-narrow .main-area {
-  flex: 1;
+  flex: 1 1 0%;
+  height: auto;
   min-height: 0;
   width: 100%;
+  overflow: hidden;
 }
 
 .app-shell.is-mobile-narrow .modal-card {
@@ -11763,7 +11752,8 @@ body.fleet-reordering * {
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  flex: 1;
+  height: auto;
+  flex: 1 1 0%;
   min-height: 0;
   border-right: none;
   box-shadow: none;
@@ -11773,7 +11763,9 @@ body.fleet-reordering * {
 
 .app-shell.is-mobile-narrow .sidebar.mobile-fullpage .sidebar-inner {
   width: 100%;
+  height: 100%;
   min-width: 0;
+  overflow: hidden;
 }
 
 .app-shell.is-mobile-narrow .sidebar.mobile-fullpage .sidebar-drag {
@@ -13810,4 +13802,128 @@ body.fleet-reordering * {
     grid-template-columns: minmax(0, 1fr) auto 60px !important;
     gap: 6px !important;
   }
+}
+
+/* =========================================================================
+   iOS / iPadOS Native Edge-to-Edge Fullscreen Shell & Viewport Pinning
+   Placed at end of stylesheet so it always supersedes mobile base rules.
+   ========================================================================= */
+html.platform-ios,
+html.platform-ios body,
+html.platform-ios #root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+.app-shell.is-ios {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-shell.is-ios input,
+.app-shell.is-ios textarea,
+.app-shell.is-ios [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Home screen & iPad sidebar header extends seamlessly behind Dynamic Island / Status Bar */
+.app-shell.is-ios .sidebar .sidebar-drag,
+.app-shell.is-ios .sidebar.mobile-fullpage .sidebar-drag {
+  height: auto;
+  min-height: calc(52px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
+  flex-shrink: 0;
+}
+
+.app-shell.is-ios .sidebar.mobile-fullpage .sidebar-actions {
+  padding: 8px max(14px, env(safe-area-inset-right, 0px)) 10px max(14px, env(safe-area-inset-left, 0px));
+  flex-shrink: 0;
+}
+
+.app-shell.is-ios .sidebar-list {
+  padding-left: max(10px, env(safe-area-inset-left, 0px));
+  padding-right: max(10px, env(safe-area-inset-right, 0px));
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.app-shell.is-ios:not(.is-mobile-narrow) .sidebar-footer {
+  height: auto;
+  min-height: calc(36px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Full-bleed Mobile Settings top bar */
+.app-shell.is-ios .mobile-settings-top {
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  padding-left: max(14px, env(safe-area-inset-left, 0px));
+  padding-right: max(14px, env(safe-area-inset-right, 0px));
+}
+
+/* Full-bleed Fleet Dashboard top bar */
+.app-shell.is-ios .fleet-topbar {
+  height: auto;
+  min-height: calc(46px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
+}
+
+/* Full-bleed Session top bars */
+.app-shell.is-ios:not(.is-fullscreen) .tab-bar {
+  height: auto;
+  min-height: calc(44px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+  flex-shrink: 0;
+}
+
+.app-shell.is-ios:not(.is-fullscreen) .main-area:not(:has(.tab-bar)) .session-toolbar:not(.floating-fs) {
+  height: auto;
+  min-height: calc(44px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+}
+
+.app-shell.is-ios .session-toolbar.floating-fs {
+  top: max(10px, env(safe-area-inset-top, 0px));
+  left: max(14px, env(safe-area-inset-left, 0px));
+  right: max(14px, env(safe-area-inset-right, 0px));
+}
+
+/* Bottom nav sits flush at the very bottom edge (no double safe-area gap) */
+.app-shell.is-ios .mobile-bottom-nav {
+  padding: 4px max(6px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
+}
+
+/* Terminal bottom quick-key bar clears Home Indicator cleanly */
+.app-shell.is-ios .term-mobile-keys {
+  height: auto;
+  min-height: calc(42px + env(safe-area-inset-bottom, 0px));
+  padding: 6px max(10px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+}
+
+.app-shell.is-ios:not(.has-mobile-bottom-nav) .srv-monitor-root {
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Keep scroll strictly contained inside vertical scroll panes (zero page bounce/horizontal drift) */
+.app-shell.is-ios .mobile-settings-page .settings-pane-body,
+.app-shell.is-ios .fleet-scroll,
+.app-shell.is-ios .srv-monitor-root,
+.app-shell.is-ios .modal-card {
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }

@@ -1348,7 +1348,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                     data-fleet-drag-id={dev.id}
                     className={`fleet-card ${dev.online ? '' : 'offline'} ${isDraggingCard ? 'is-dragging' : ''} ${isDropTargetCard ? 'is-drop-target' : ''}`}
                     onPointerDown={(e) => {
-                      if (e.button !== 0 || visibleNodes.length < 2) return;
+                      if (e.pointerType === 'touch' || e.button !== 0 || visibleNodes.length < 2) return;
                       const target = e.target as HTMLElement | null;
                       if (target?.closest?.('button, input, select, a')) return;
                       beginFleetDragCandidate({
@@ -1834,7 +1834,7 @@ export const FleetDashboard: React.FC<FleetDashboardProps> = ({
                         data-fleet-row-id={dev.id}
                         className={`${isRowDragging ? 'is-dragging' : ''} ${isRowDropBefore ? 'is-drop-before' : ''} ${isRowDropAfter ? 'is-drop-after' : ''}`}
                         onPointerDown={(e) => {
-                          if (e.button !== 0 || visibleNodes.length < 2) return;
+                          if (e.pointerType === 'touch' || e.button !== 0 || visibleNodes.length < 2) return;
                           const target = e.target as HTMLElement | null;
                           if (target?.closest?.('button, input, select, a')) return;
                           beginFleetDragCandidate({

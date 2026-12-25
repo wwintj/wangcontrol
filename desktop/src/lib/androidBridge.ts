@@ -145,6 +145,26 @@ export function initMobileBridge(): void {
   initialized = true;
   const isIOS = nativePlatform === 'ios';
 
+  // Tag <html> synchronously before first React paint so iOS root viewport pinning CSS applies immediately
+  try {
+    document.documentElement.classList.add('platform-mobile', isIOS ? 'platform-ios' : 'platform-android');
+    if (isIOS) {
+      const snapRootToOrigin = () => {
+        if (window.scrollX !== 0 || window.scrollY !== 0) {
+          window.scrollTo(0, 0);
+        }
+        if (document.documentElement.scrollTop !== 0) document.documentElement.scrollTop = 0;
+        if (document.body && document.body.scrollTop !== 0) document.body.scrollTop = 0;
+      };
+      window.addEventListener('scroll', snapRootToOrigin, { passive: true });
+      window.addEventListener('focusout', () => {
+        window.setTimeout(snapRootToOrigin, 60);
+      });
+    }
+  } catch {
+    // ignore
+  }
+
   const networkListeners = new Set<() => void>();
   const fullscreenListeners = new Set<(isFs: boolean) => void>();
   const tunnelListeners = new Set<(ev: MainTunnelEvent) => void>();
@@ -216,9 +236,9 @@ export function initMobileBridge(): void {
     getVersion: async () => {
       try {
         const res = await Native.getVersion();
-        return res.version || '1.6.44';
+        return res.version || '1.6.45';
       } catch {
-        return '1.6.44';
+        return '1.6.45';
       }
     },
     getHostname: async () => {
