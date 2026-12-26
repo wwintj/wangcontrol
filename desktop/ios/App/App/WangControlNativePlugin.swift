@@ -47,7 +47,7 @@ public class WangControlNativePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationD
     ]
 
     private static let defaultGitHubRepo = "wwintj/wangcontrol"
-    private static let fallbackVersion = "1.6.47"
+    private static let fallbackVersion = "1.6.48"
     private static let kiwivmAllowedEndpoints: Set<String> = [
         "getServiceInfo",
         "getLiveServiceInfo",
@@ -1985,74 +1985,207 @@ public class WangControlNativePlugin: CAPPlugin, CAPBridgedPlugin, WKNavigationD
         return clean
     }
 
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    private static func parseTagFromLocation(_ loc: String?) -> String {
+        guard let loc = loc, let range = loc.range(of: "/releases/tag/") else { return "" }
+        let suffix = String(loc[range.upperBound...])
+        let cleaned = suffix.components(separatedBy: CharacterSet(charactersIn: "?#/")).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return cleaned.rangeOfCharacter(from: .decimalDigits) != nil ? cleaned : ""
+    }
+
+    private static func compareSemver(_ a: String, _ b: String) -> Int {
+        let pa = a.replacingOccurrences(of: "^v", with: "", options: .regularExpression).split(separator: ".").map { Int($0) ?? 0 }
+        let pb = b.replacingOccurrences(of: "^v", with: "", options: .regularExpression).split(separator: ".").map { Int($0) ?? 0 }
+        let n = max(pa.count, pb.count)
+        for i in 0..<n {
+            let da = i < pa.count ? pa[i] : 0
+            let db = i < pb.count ? pb[i] : 0
+            if da != db { return da > db ? 1 : -1 }
+        }
+        return 0
+    }
+
+    private func buildPublicUpdatePayload(repo: String, tag: String) -> [String: Any] {
+        let currentVer = appVersionName.replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+        let latestVer = tag.replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+        let hasUpdate = !latestVer.isEmpty && Self.compareSemver(latestVer, currentVer) > 0
+        let assetName = "WangControl-\(latestVer)-ios-unsigned.ipa"
+        let htmlUrl = "https://github.com/\(repo)/releases/tag/\(tag)"
+        let browserUrl = "https://github.com/\(repo)/releases/download/\(tag)/\(assetName)"
+        return [
+            "hasUpdate": hasUpdate,
+            "currentVersion": currentVer,
+            "latestVersion": latestVer,
+            "releaseUrl": htmlUrl,
+            "assetName": assetName,
+            "assetUrl": browserUrl,
+            "browserUrl": browserUrl,
+        ]
+    }
+
+    private func resolveLatestPublicTag(repo: String, userAgent: String, completion: @escaping (String) -> Void) {
+        // 1. Primary (0 GitHub API quota, never 403): /releases/latest 302 Location redirect
+        let tryMirror = {
+            guard let mUrl = URL(string: "https://gh-proxy.com/https://github.com/\(repo)/releases/latest/download/wangcontrol-ios-source.json") else {
+                completion("")
+                return
+            }
+            var mReq = URLRequest(url: mUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            mReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            let mCfg = URLSessionConfiguration.ephemeral
+            mCfg.timeoutIntervalForRequest = 10
+            let mSess = URLSession(configuration: mCfg)
+            mSess.dataTask(with: mReq) { data, resp, _ in
+                defer { mSess.invalidateAndCancel() }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200,
+                   let data = data,
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let apps = root["apps"] as? [[String: Any]],
+                   let versions = apps.first?["versions"] as? [[String: Any]],
+                   let rawVer = versions.first?["version"] as? String {
+                    let v = rawVer.replacingOccurrences(of: "^v", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !v.isEmpty {
+                        completion("v\(v)")
+                        return
+                    }
+                }
+                completion("")
+            }.resume()
+        }
+
+        guard let redirUrl = URL(string: "https://github.com/\(repo)/releases/latest") else {
+            tryMirror()
+            return
+        }
+        var req = URLRequest(url: redirUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.httpMethod = "GET"
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10
+        let delegate = NoRedirectDelegate()
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        session.dataTask(with: req) { _, resp, _ in
+            defer { session.invalidateAndCancel() }
+            if let httpResp = resp as? HTTPURLResponse, (300..<400).contains(httpResp.statusCode) {
+                let loc = httpResp.value(forHTTPHeaderField: "Location")
+                let tag = Self.parseTagFromLocation(loc)
+                if !tag.isEmpty {
+                    completion(tag)
+                    return
+                }
+            }
+            tryMirror()
+        }.resume()
+    }
+
     @objc func checkUpdate(_ call: CAPPluginCall) {
         let repo = Self.normalizeRepo(call.getString("repo"))
         let token = (call.getString("token") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
-            call.reject("检查更新地址无效")
-            return
-        }
+        let userAgent = "WangControl/\(appVersionName)"
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        req.httpMethod = "GET"
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("WangControl/\(appVersionName)", forHTTPHeaderField: "User-Agent")
-        if !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 15
-        let session = URLSession(configuration: cfg)
-        session.dataTask(with: req) { [weak self] data, resp, error in
-            defer { session.invalidateAndCancel() }
+        let queryGitHubAPI: () -> Void = { [weak self] in
             guard let self = self else { return }
-            if let error = error {
-                call.reject(error.localizedDescription)
+            guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else {
+                call.reject("检查更新地址无效")
                 return
             }
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if code == 404 {
-                call.reject("暂未检测到可用更新包，请稍后重试")
-                return
-            }
-            guard (200..<300).contains(code),
-                  let data = data,
-                  let rel = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                call.reject("检查更新失败 (HTTP \(code))")
-                return
-            }
-            let currentVer = self.appVersionName.replacingOccurrences(of: "^v", with: "", options: .regularExpression)
-            let rawTag = (rel["tag_name"] as? String) ?? ""
-            let latestVer = rawTag.replacingOccurrences(of: "^v", with: "", options: .regularExpression)
-            let hasUpdate = !latestVer.isEmpty && latestVer != currentVer
-            let htmlUrl = (rel["html_url"] as? String) ?? ""
 
-            var assetName = ""
-            var assetApiUrl = ""
-            var assetBrowserUrl = ""
-            if let assets = rel["assets"] as? [[String: Any]] {
-                for a in assets {
-                    let name = (a["name"] as? String) ?? ""
-                    if name.hasSuffix("-ios-unsigned.ipa") || (assetName.isEmpty && name.hasSuffix(".ipa")) {
-                        assetName = name
-                        assetApiUrl = (a["url"] as? String) ?? ""
-                        assetBrowserUrl = (a["browser_download_url"] as? String) ?? ""
-                        if name.hasSuffix("-ios-unsigned.ipa") { break }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            req.httpMethod = "GET"
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            if !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 15
+            let session = URLSession(configuration: cfg)
+            session.dataTask(with: req) { [weak self] data, resp, error in
+                defer { session.invalidateAndCancel() }
+                guard let self = self else { return }
+                if let error = error {
+                    call.reject(error.localizedDescription)
+                    return
+                }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 403 && !token.isEmpty {
+                    self.resolveLatestPublicTag(repo: repo, userAgent: userAgent) { pubTag in
+                        if !pubTag.isEmpty {
+                            call.resolve(self.buildPublicUpdatePayload(repo: repo, tag: pubTag))
+                        } else {
+                            call.reject("检查更新失败 (HTTP \(code))")
+                        }
+                    }
+                    return
+                }
+                if code == 404 {
+                    call.reject("暂未检测到可用更新包，请稍后重试")
+                    return
+                }
+                guard (200..<300).contains(code),
+                      let data = data,
+                      let rel = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    call.reject("检查更新失败 (HTTP \(code))")
+                    return
+                }
+                let currentVer = self.appVersionName.replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+                let rawTag = (rel["tag_name"] as? String) ?? ""
+                let latestVer = rawTag.replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+                let hasUpdate = !latestVer.isEmpty && Self.compareSemver(latestVer, currentVer) > 0
+                let htmlUrl = (rel["html_url"] as? String) ?? ""
+
+                var assetName = ""
+                var assetApiUrl = ""
+                var assetBrowserUrl = ""
+                if let assets = rel["assets"] as? [[String: Any]] {
+                    for a in assets {
+                        let name = (a["name"] as? String) ?? ""
+                        if name.hasSuffix("-ios-unsigned.ipa") || (assetName.isEmpty && name.hasSuffix(".ipa")) {
+                            assetName = name
+                            assetApiUrl = (a["url"] as? String) ?? ""
+                            assetBrowserUrl = (a["browser_download_url"] as? String) ?? ""
+                            if name.hasSuffix("-ios-unsigned.ipa") { break }
+                        }
                     }
                 }
-            }
 
-            call.resolve([
-                "hasUpdate": hasUpdate,
-                "currentVersion": currentVer,
-                "latestVersion": latestVer,
-                "releaseUrl": htmlUrl,
-                "assetName": assetName,
-                "assetUrl": !token.isEmpty && !assetApiUrl.isEmpty ? assetApiUrl : assetBrowserUrl,
-                "browserUrl": !assetBrowserUrl.isEmpty ? assetBrowserUrl : htmlUrl,
-            ])
-        }.resume()
+                call.resolve([
+                    "hasUpdate": hasUpdate,
+                    "currentVersion": currentVer,
+                    "latestVersion": latestVer,
+                    "releaseUrl": htmlUrl,
+                    "assetName": assetName,
+                    "assetUrl": !token.isEmpty && !assetApiUrl.isEmpty ? assetApiUrl : assetBrowserUrl,
+                    "browserUrl": !assetBrowserUrl.isEmpty ? assetBrowserUrl : htmlUrl,
+                ])
+            }.resume()
+        }
+
+        if token.isEmpty {
+            resolveLatestPublicTag(repo: repo, userAgent: userAgent) { [weak self] pubTag in
+                guard let self = self else { return }
+                if !pubTag.isEmpty {
+                    call.resolve(self.buildPublicUpdatePayload(repo: repo, tag: pubTag))
+                } else {
+                    queryGitHubAPI()
+                }
+            }
+        } else {
+            queryGitHubAPI()
+        }
     }
 
     @objc func installUpdate(_ call: CAPPluginCall) {

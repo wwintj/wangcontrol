@@ -3140,17 +3140,112 @@ app.whenReady().then(() => {
     return mainWindow ? mainWindow.isFullScreen() : false;
   });
 
+  const parseTagFromLocation = (loc: string | null): string => {
+    if (!loc) return '';
+    const idx = loc.indexOf('/releases/tag/');
+    if (idx < 0) return '';
+    const raw = loc.slice(idx + '/releases/tag/'.length).split(/[?#/]/)[0].trim();
+    return raw && /\d/.test(raw) ? raw : '';
+  };
+
+  const compareSemver = (a: string, b: string): number => {
+    const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da !== db) return da > db ? 1 : -1;
+    }
+    return 0;
+  };
+
+  const resolveLatestPublicTag = async (repo: string, userAgent: string): Promise<string> => {
+    // 1. Primary (0 GitHub API quota, never 403): /releases/latest 302 Location redirect
+    try {
+      const redir = await fetch(`https://github.com/${repo}/releases/latest`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': userAgent },
+        signal: AbortSignal.timeout(10000),
+      });
+      const tag = parseTagFromLocation(redir.headers.get('location'));
+      if (tag) return tag;
+    } catch {
+      // fall through to mirror
+    }
+    // 2. China accelerator mirror fallback (0 GitHub API quota, works without proxy)
+    try {
+      const mResp = await fetch(
+        `https://gh-proxy.com/https://github.com/${repo}/releases/latest/download/wangcontrol-ios-source.json`,
+        {
+          headers: { 'User-Agent': userAgent },
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      if (mResp.ok) {
+        const meta = (await mResp.json()) as {
+          apps?: Array<{ versions?: Array<{ version?: string }> }>;
+        };
+        const ver = (meta?.apps?.[0]?.versions?.[0]?.version || '').replace(/^v/i, '').trim();
+        if (ver && /\d/.test(ver)) return `v${ver}`;
+      }
+    } catch {
+      // fall through to API
+    }
+    return '';
+  };
+
+  const buildPublicUpdateResult = (repo: string, tag: string) => {
+    const currentVersion = app.getVersion().replace(/^v/, '');
+    const latestVersion = tag.replace(/^v/, '');
+    const hasUpdate = latestVersion !== '' && compareSemver(latestVersion, currentVersion) > 0;
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const assetName =
+      process.platform === 'darwin'
+        ? `WangControl-${latestVersion}-mac-${arch}.dmg`
+        : `WangControl-${latestVersion}-win-x64.exe`;
+    const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`;
+    const browserUrl = `https://github.com/${repo}/releases/download/${tag}/${assetName}`;
+    return {
+      hasUpdate,
+      currentVersion,
+      latestVersion,
+      releaseUrl,
+      assetName,
+      assetUrl: browserUrl,
+      browserUrl,
+    };
+  };
+
   ipcMain.handle('wangcontrol:check-update', async (_ev, opts: { repo?: string; token?: string }) => {
     const repo = normalizeRepo(opts?.repo);
     const token = (opts?.token || '').trim();
+    const userAgent = `WangControl/${app.getVersion()}`;
+
+    // Public repo (no token): resolve via zero-quota redirect/mirror first so shared proxy IPs never hit API HTTP 403!
+    if (!token) {
+      const pubTag = await resolveLatestPublicTag(repo, userAgent);
+      if (pubTag) {
+        return buildPublicUpdateResult(repo, pubTag);
+      }
+    }
+
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github+json',
-      'User-Agent': `WangControl/${app.getVersion()}`,
+      'User-Agent': userAgent,
     };
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+    const resp = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers,
+      signal: AbortSignal.timeout(15000),
+    });
     if (!resp.ok) {
+      if (token && resp.status === 403) {
+        const pubTag = await resolveLatestPublicTag(repo, userAgent);
+        if (pubTag) return buildPublicUpdateResult(repo, pubTag);
+      }
       if (resp.status === 404) {
         throw new Error('暂未检测到可用更新包，请稍后重试');
       }
@@ -3163,7 +3258,7 @@ app.whenReady().then(() => {
     };
     const currentVersion = app.getVersion().replace(/^v/, '');
     const latestVersion = (rel.tag_name || '').replace(/^v/, '');
-    const hasUpdate = latestVersion !== '' && latestVersion !== currentVersion;
+    const hasUpdate = latestVersion !== '' && compareSemver(latestVersion, currentVersion) > 0;
 
     const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
     const wantSuffix = process.platform === 'darwin' ? `mac-${arch}.dmg` : `win-x64.exe`;
@@ -3196,11 +3291,36 @@ app.whenReady().then(() => {
         headers.Accept = 'application/octet-stream';
       }
 
-      const resp = await fetch(opts.assetUrl, { headers, redirect: 'follow' });
-      if (!resp.ok) {
-        throw new Error(`下载更新包失败 (HTTP ${resp.status})`);
+      const downloadBuffer = async (targetUrl: string, timeoutMs: number): Promise<Buffer> => {
+        const resp = await fetch(targetUrl, {
+          headers,
+          redirect: 'follow',
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!resp.ok) {
+          throw new Error(`下载更新包失败 (HTTP ${resp.status})`);
+        }
+        const b = Buffer.from(await resp.arrayBuffer());
+        if (b.length < 1024 * 1024) {
+          throw new Error(`下载产物异常偏小 (${b.length} bytes)`);
+        }
+        return b;
+      };
+
+      let buf: Buffer;
+      if (!opts.token && opts.assetUrl.startsWith('https://github.com/')) {
+        try {
+          buf = await downloadBuffer(opts.assetUrl, 60000);
+        } catch {
+          try {
+            buf = await downloadBuffer(`https://gh-proxy.com/${opts.assetUrl}`, 180000);
+          } catch {
+            buf = await downloadBuffer(opts.assetUrl, 240000);
+          }
+        }
+      } else {
+        buf = await downloadBuffer(opts.assetUrl, 240000);
       }
-      const buf = Buffer.from(await resp.arrayBuffer());
 
       if (process.platform === 'darwin') {
         const tmpDmg = path.join(os.tmpdir(), `wangcontrol-update-${Date.now()}.dmg`);

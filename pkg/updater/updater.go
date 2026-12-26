@@ -16,17 +16,19 @@ import (
 	"github.com/wangcontrol/wangcontrol/pkg/config"
 )
 
+type ReleaseAsset struct {
+	ID                 int64  `json:"id"`
+	Name               string `json:"name"`
+	URL                string `json:"url"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+}
+
 type ReleaseInfo struct {
-	TagName string `json:"tag_name"`
-	Name    string `json:"name"`
-	HTMLURL string `json:"html_url"`
-	Assets  []struct {
-		ID                 int64  `json:"id"`
-		Name               string `json:"name"`
-		URL                string `json:"url"`
-		BrowserDownloadURL string `json:"browser_download_url"`
-		Size               int64  `json:"size"`
-	} `json:"assets"`
+	TagName string         `json:"tag_name"`
+	Name    string         `json:"name"`
+	HTMLURL string         `json:"html_url"`
+	Assets  []ReleaseAsset `json:"assets"`
 }
 
 type UpgradeResult struct {
@@ -50,11 +52,130 @@ func ExpectedAssetName(component string) string {
 	return fmt.Sprintf("wangcontrol-%s-%s-%s%s", component, runtime.GOOS, runtime.GOARCH, ext)
 }
 
-// FetchLatestRelease queries GitHub Releases API (works for both private repos with token and public repos).
+// parseReleaseTagFromLocation extracts "vX.Y.Z" from a GitHub /releases/latest 302 Location header.
+func parseReleaseTagFromLocation(loc string) string {
+	idx := strings.Index(loc, "/releases/tag/")
+	if idx < 0 {
+		return ""
+	}
+	tag := loc[idx+len("/releases/tag/"):]
+	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
+		tag = tag[:q]
+	}
+	tag = strings.TrimSpace(tag)
+	if tag == "" || !strings.ContainsAny(tag, "0123456789") {
+		return ""
+	}
+	return tag
+}
+
+func buildPublicReleaseInfo(repo, tag string) *ReleaseInfo {
+	dlBase := fmt.Sprintf("https://github.com/%s/releases/download/%s/", repo, tag)
+	names := []string{
+		ExpectedAssetName("agent"),
+		ExpectedAssetName("relay"),
+		"WangControl-Agent-Setup-windows-amd64.exe",
+	}
+	assets := make([]ReleaseAsset, 0, len(names))
+	for _, name := range names {
+		assets = append(assets, ReleaseAsset{
+			Name:               name,
+			BrowserDownloadURL: dlBase + name,
+		})
+	}
+	return &ReleaseInfo{
+		TagName: tag,
+		Name:    tag,
+		HTMLURL: fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, tag),
+		Assets:  assets,
+	}
+}
+
+func fetchLatestPublicTagRedirect(repo string) (string, error) {
+	client := &http.Client{
+		Timeout: 12 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	url := fmt.Sprintf("https://github.com/%s/releases/latest", repo)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "WangControl/"+config.Version)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if tag := parseReleaseTagFromLocation(resp.Header.Get("Location")); tag != "" {
+			return tag, nil
+		}
+	}
+	return "", fmt.Errorf("unexpected redirect status %d", resp.StatusCode)
+}
+
+func fetchLatestPublicTagMirror(repo string) (string, error) {
+	client := &http.Client{Timeout: 12 * time.Second}
+	url := fmt.Sprintf("https://gh-proxy.com/https://github.com/%s/releases/latest/download/wangcontrol-ios-source.json", repo)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "WangControl/"+config.Version)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("mirror status %d", resp.StatusCode)
+	}
+	var src struct {
+		Apps []struct {
+			Versions []struct {
+				Version string `json:"version"`
+			} `json:"versions"`
+		} `json:"apps"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&src); err != nil {
+		return "", err
+	}
+	if len(src.Apps) > 0 && len(src.Apps[0].Versions) > 0 {
+		v := normalizeVer(src.Apps[0].Versions[0].Version)
+		if v != "" {
+			return "v" + v, nil
+		}
+	}
+	return "", fmt.Errorf("mirror metadata missing version")
+}
+
+func fetchLatestPublicRelease(repo string) (*ReleaseInfo, error) {
+	if tag, err := fetchLatestPublicTagRedirect(repo); err == nil && tag != "" {
+		return buildPublicReleaseInfo(repo, tag), nil
+	}
+	if tag, err := fetchLatestPublicTagMirror(repo); err == nil && tag != "" {
+		return buildPublicReleaseInfo(repo, tag), nil
+	}
+	return nil, fmt.Errorf("public release lookup failed")
+}
+
+// FetchLatestRelease resolves the latest GitHub Release without tripping GitHub REST API's
+// 60 req/hr unauthenticated rate limit (HTTP 403 on shared proxy/NAT IPs):
+//   - Public repo (no token): 302 /releases/latest redirect -> gh-proxy metadata -> API fallback.
+//   - Private repo (with token): authenticated GitHub API -> public fallback on 403.
 func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
 	if repo == "" {
 		repo = config.DefaultGitHubRepo
 	}
+	if token == "" {
+		if rel, err := fetchLatestPublicRelease(repo); err == nil && rel != nil {
+			return rel, nil
+		}
+	}
+
 	client := &http.Client{Timeout: 20 * time.Second}
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
@@ -69,6 +190,11 @@ func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if token != "" {
+			if rel, pubErr := fetchLatestPublicRelease(repo); pubErr == nil && rel != nil {
+				return rel, nil
+			}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -77,6 +203,11 @@ func FetchLatestRelease(repo, token string) (*ReleaseInfo, error) {
 		return nil, fmt.Errorf("未找到可用更新包，请检查网络后重试")
 	}
 	if resp.StatusCode != http.StatusOK {
+		if token != "" && resp.StatusCode == http.StatusForbidden {
+			if rel, pubErr := fetchLatestPublicRelease(repo); pubErr == nil && rel != nil {
+				return rel, nil
+			}
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("更新服务返回异常 (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}

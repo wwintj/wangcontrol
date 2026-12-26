@@ -886,7 +886,7 @@ func upgradeSetupSelf(repo, token string) (bool, string, error) {
 	}
 	curVer := strings.TrimPrefix(strings.TrimSpace(config.Version), "v")
 	latestVer := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
-	if st, err := os.Stat(exePath); err == nil && curVer == latestVer && remoteSize > 0 && st.Size() == remoteSize {
+	if st, err := os.Stat(exePath); err == nil && curVer == latestVer && (remoteSize <= 0 || st.Size() == remoteSize) {
 		return false, latestVer, nil
 	}
 

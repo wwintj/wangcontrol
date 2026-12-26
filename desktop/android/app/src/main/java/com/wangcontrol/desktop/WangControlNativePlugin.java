@@ -106,7 +106,7 @@ import org.json.JSONObject;
 public class WangControlNativePlugin extends Plugin {
 
     private static final String DEFAULT_GITHUB_REPO = "wwintj/wangcontrol";
-    private static final String FALLBACK_VERSION = "1.6.47";
+    private static final String FALLBACK_VERSION = "1.6.48";
     private static final String VAULT_PREFS = "wangcontrol_vault_secrets";
     private static final String KEYSTORE_ALIAS = "wangcontrol_vault_aes_key";
 
@@ -2300,24 +2300,183 @@ public class WangControlNativePlugin extends Plugin {
         return clean;
     }
 
+    private static String parseTagFromLocation(String loc) {
+        if (loc == null) return "";
+        int idx = loc.indexOf("/releases/tag/");
+        if (idx < 0) return "";
+        String raw = loc.substring(idx + "/releases/tag/".length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '?' || c == '#' || c == '/') {
+                raw = raw.substring(0, i);
+                break;
+            }
+        }
+        raw = raw.trim();
+        for (int i = 0; i < raw.length(); i++) {
+            if (Character.isDigit(raw.charAt(i))) return raw;
+        }
+        return "";
+    }
+
+    private static int compareSemver(String a, String b) {
+        String[] pa = a.replaceFirst("^v", "").split("\\.");
+        String[] pb = b.replaceFirst("^v", "").split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int da = 0;
+            int db = 0;
+            try { if (i < pa.length) da = Integer.parseInt(pa[i].replaceAll("[^0-9].*", "")); } catch (Exception ignored) {}
+            try { if (i < pb.length) db = Integer.parseInt(pb[i].replaceAll("[^0-9].*", "")); } catch (Exception ignored) {}
+            if (da != db) return da > db ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private String resolveLatestPublicTag(String repo, String userAgent) {
+        // 1. Primary (0 GitHub API quota, never 403): /releases/latest 302 redirect
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL("https://github.com/" + repo + "/releases/latest");
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", userAgent);
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String tag = parseTagFromLocation(conn.getHeaderField("Location"));
+                if (!tag.isEmpty()) return tag;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        // 2. China accelerator mirror fallback (0 API quota, works without proxy)
+        conn = null;
+        try {
+            URL u = new URL("https://gh-proxy.com/https://github.com/" + repo + "/releases/latest/download/wangcontrol-ios-source.json");
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("User-Agent", userAgent);
+            if (conn.getResponseCode() == 200) {
+                String body = readStreamUtf8(conn.getInputStream(), 256 * 1024);
+                JSONObject meta = new JSONObject(body);
+                JSONArray apps = meta.optJSONArray("apps");
+                if (apps != null && apps.length() > 0) {
+                    JSONArray vers = apps.getJSONObject(0).optJSONArray("versions");
+                    if (vers != null && vers.length() > 0) {
+                        String v = vers.getJSONObject(0).optString("version", "").replaceFirst("^v", "").trim();
+                        if (!v.isEmpty()) return "v" + v;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return "";
+    }
+
+    private JSObject buildPublicUpdatePayload(String repo, String tag) {
+        String currentVer = getAppVersionName().replaceFirst("^v", "");
+        String latestVer = tag.replaceFirst("^v", "");
+        boolean hasUpdate = !latestVer.isEmpty() && compareSemver(latestVer, currentVer) > 0;
+        String assetName = "WangControl-" + latestVer + "-android.apk";
+        String htmlUrl = "https://github.com/" + repo + "/releases/tag/" + tag;
+        String browserUrl = "https://github.com/" + repo + "/releases/download/" + tag + "/" + assetName;
+        JSObject ret = new JSObject();
+        ret.put("hasUpdate", hasUpdate);
+        ret.put("currentVersion", currentVer);
+        ret.put("latestVersion", latestVer);
+        ret.put("releaseUrl", htmlUrl);
+        ret.put("assetName", assetName);
+        ret.put("assetUrl", browserUrl);
+        ret.put("browserUrl", browserUrl);
+        return ret;
+    }
+
+    private void downloadApkToFile(String startUrl, String token, File apkFile) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            String curUrl = startUrl;
+            for (int hops = 0; hops < 6; hops++) {
+                URL u = new URL(curUrl);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(60000);
+                conn.setRequestProperty("User-Agent", "WangControl/" + getAppVersionName());
+                if (hops == 0 && !token.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + token);
+                    conn.setRequestProperty("Accept", "application/octet-stream");
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) break;
+                    curUrl = new URL(u, loc).toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new IOException("下载安装包失败 (HTTP " + code + ")");
+                }
+                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(apkFile)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+                break;
+            }
+            if (!apkFile.exists() || apkFile.length() < 512 * 1024) {
+                throw new IOException("安装包下载不完整");
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     @PluginMethod
     public void checkUpdate(PluginCall call) {
         final String repo = normalizeRepo(call.getString("repo", ""));
         final String token = call.getString("token", "").trim();
+        final String userAgent = "WangControl/" + getAppVersionName();
         ioPool.execute(() -> {
             HttpURLConnection conn = null;
             try {
+                if (token.isEmpty()) {
+                    String pubTag = resolveLatestPublicTag(repo, userAgent);
+                    if (!pubTag.isEmpty()) {
+                        call.resolve(buildPublicUpdatePayload(repo, pubTag));
+                        return;
+                    }
+                }
                 URL url = new URL("https://api.github.com/repos/" + repo + "/releases/latest");
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(15000);
                 conn.setRequestProperty("Accept", "application/vnd.github+json");
-                conn.setRequestProperty("User-Agent", "WangControl/" + getAppVersionName());
+                conn.setRequestProperty("User-Agent", userAgent);
                 if (!token.isEmpty()) {
                     conn.setRequestProperty("Authorization", "Bearer " + token);
                 }
                 int code = conn.getResponseCode();
+                if (code == 403 && !token.isEmpty()) {
+                    String pubTag = resolveLatestPublicTag(repo, userAgent);
+                    if (!pubTag.isEmpty()) {
+                        call.resolve(buildPublicUpdatePayload(repo, pubTag));
+                        return;
+                    }
+                }
                 if (code == 404) {
                     call.reject("暂未检测到可用更新包，请稍后重试");
                     return;
@@ -2330,7 +2489,7 @@ public class WangControlNativePlugin extends Plugin {
                 JSONObject rel = new JSONObject(body);
                 String currentVer = getAppVersionName().replaceFirst("^v", "");
                 String latestVer = rel.optString("tag_name", "").replaceFirst("^v", "");
-                boolean hasUpdate = !latestVer.isEmpty() && !latestVer.equals(currentVer);
+                boolean hasUpdate = !latestVer.isEmpty() && compareSemver(latestVer, currentVer) > 0;
                 String htmlUrl = rel.optString("html_url", "");
 
                 String assetName = "";
@@ -2414,7 +2573,6 @@ public class WangControlNativePlugin extends Plugin {
         }
 
         ioPool.execute(() -> {
-            HttpURLConnection conn = null;
             try {
                 File updateDir = new File(ctx.getCacheDir(), "updates");
                 if (!updateDir.exists()) {
@@ -2423,46 +2581,14 @@ public class WangControlNativePlugin extends Plugin {
                 }
                 File apkFile = new File(updateDir, assetName.endsWith(".apk") ? assetName : (assetName + ".apk"));
 
-                // Follow redirects manually across cross-host GitHub -> S3 redirects
-                String curUrl = assetUrl;
-                for (int hops = 0; hops < 6; hops++) {
-                    URL u = new URL(curUrl);
-                    conn = (HttpURLConnection) u.openConnection();
-                    conn.setInstanceFollowRedirects(false);
-                    conn.setConnectTimeout(20000);
-                    conn.setReadTimeout(60000);
-                    conn.setRequestProperty("User-Agent", "WangControl/" + getAppVersionName());
-                    if (hops == 0 && !token.isEmpty()) {
-                        conn.setRequestProperty("Authorization", "Bearer " + token);
-                        conn.setRequestProperty("Accept", "application/octet-stream");
+                if (token.isEmpty() && assetUrl.startsWith("https://github.com/")) {
+                    try {
+                        downloadApkToFile(assetUrl, "", apkFile);
+                    } catch (Exception directErr) {
+                        downloadApkToFile("https://gh-proxy.com/" + assetUrl, "", apkFile);
                     }
-                    int code = conn.getResponseCode();
-                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                        String loc = conn.getHeaderField("Location");
-                        conn.disconnect();
-                        conn = null;
-                        if (loc == null || loc.isEmpty()) break;
-                        curUrl = new URL(u, loc).toString();
-                        continue;
-                    }
-                    if (code < 200 || code >= 300) {
-                        call.reject("下载安装包失败 (HTTP " + code + ")");
-                        return;
-                    }
-                    try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(apkFile)) {
-                        byte[] buf = new byte[64 * 1024];
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            out.write(buf, 0, n);
-                        }
-                        out.flush();
-                    }
-                    break;
-                }
-
-                if (!apkFile.exists() || apkFile.length() < 1024) {
-                    call.reject("安装包下载不完整，请稍后重试");
-                    return;
+                } else {
+                    downloadApkToFile(assetUrl, token, apkFile);
                 }
 
                 Uri apkUri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apkFile);
@@ -2477,8 +2603,6 @@ public class WangControlNativePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception e) {
                 call.reject("下载或启动安装失败：" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         });
     }

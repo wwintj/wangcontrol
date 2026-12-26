@@ -88,10 +88,53 @@ fetch_release_json() {
     "https://api.github.com/repos/${REPO}/releases/latest"
 }
 
+resolve_latest_tag() {
+  if [[ -z "$TOKEN" ]]; then
+    # 1. Zero-quota 302 redirect lookup (never hits GitHub REST API 60/hr HTTP 403!)
+    local loc tag
+    loc="$(curl -fsSI --max-time 10 "https://github.com/${REPO}/releases/latest" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="location:"{print $2; exit}')"
+    if [[ "$loc" == *"/releases/tag/"* ]]; then
+      tag="${loc##*/releases/tag/}"
+      tag="${tag%%[?#\/]*}"
+      if [[ -n "$tag" ]]; then
+        echo "$tag"
+        return 0
+      fi
+    fi
+    # 2. China accelerator mirror metadata fallback
+    local meta ver
+    if meta="$(curl -fsSL --max-time 10 "https://gh-proxy.com/https://github.com/${REPO}/releases/latest/download/wangcontrol-ios-source.json" 2>/dev/null)"; then
+      ver="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print((d.get("apps",[{}])[0].get("versions",[{}])[0].get("version","")).lstrip("v"))' <<<"$meta" 2>/dev/null || true)"
+      if [[ -n "$ver" ]]; then
+        echo "v${ver}"
+        return 0
+      fi
+    fi
+  fi
+  local json
+  json="$(fetch_release_json)" || return 1
+  python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' <<<"$json"
+}
+
 download_latest_dmg() {
   local arch="$1"
   local out_dmg="$2"
+  local tag="${3:-}"
   local suffix="mac-${arch}.dmg"
+
+  if [[ -z "$TOKEN" ]] && [[ -n "$tag" ]]; then
+    local ver="${tag#v}"
+    local direct_url="https://github.com/${REPO}/releases/download/${tag}/WangControl-${ver}-${suffix}"
+    if curl -fSL --max-time 60 "$direct_url" -o "$out_dmg" 2>/dev/null; then
+      return 0
+    fi
+    echo "  → 直连下载较慢，自动切换国内镜像加速..."
+    if curl -fSL --max-time 180 "https://gh-proxy.com/${direct_url}" -o "$out_dmg" 2>/dev/null; then
+      return 0
+    fi
+    curl -fSL --max-time 300 "$direct_url" -o "$out_dmg"
+    return 0
+  fi
 
   if [[ -z "$TOKEN" ]] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     local tmpdir
@@ -140,13 +183,13 @@ do_install_or_upgrade() {
   arch="$(detect_arch)"
   cur="$(installed_version)"
 
-  echo "[WANG Control] 正在查询 GitHub 最新版本 (${REPO})..."
-  local json
-  json="$(fetch_release_json)" || {
+  echo "[WANG Control] 正在查询最新版本 (${REPO})..."
+  local latest_tag
+  latest_tag="$(resolve_latest_tag)" || {
     echo "获取 Release 失败！若仓库为私有，请登录 gh CLI 或传入 --token ghp_xxx"
     exit 1
   }
-  latest="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name","").lstrip("v"))' <<<"$json")"
+  latest="${latest_tag#v}"
 
   if [[ "$mode" == "upgrade" && "$FORCE" != "1" && "$cur" == "$latest" ]]; then
     echo "当前已是最新版本 v${cur}，无需升级（如需强制重装可加 --force）。"
@@ -162,7 +205,7 @@ do_install_or_upgrade() {
   trap 'hdiutil detach "$mnt_dir" -force >/dev/null 2>&1 || true; rm -rf "$tmp_dir"' EXIT
 
   echo "[1/4] 正在下载 WANG Control v${latest} (macOS ${arch})..."
-  download_latest_dmg "$arch" "$tmp_dmg"
+  download_latest_dmg "$arch" "$tmp_dmg" "$latest_tag"
 
   echo "[2/4] 正在关闭旧实例并挂载镜像..."
   osascript -e 'quit app "WangControl"' >/dev/null 2>&1 || true
@@ -220,12 +263,11 @@ do_status() {
   local cur latest
   cur="$(installed_version)"
   echo "当前已安装版本 : ${cur}"
-  echo "GitHub 仓库    : ${REPO}"
-  if json="$(fetch_release_json 2>/dev/null)"; then
-    latest="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))' <<<"$json")"
-    echo "GitHub 最新版本: ${latest}"
+  echo "仓库          : ${REPO}"
+  if latest="$(resolve_latest_tag 2>/dev/null)" && [[ -n "$latest" ]]; then
+    echo "最新版本      : ${latest}"
   else
-    echo "GitHub 最新版本: (无法查询，请配置 gh 或 --token)"
+    echo "最新版本      : (无法查询，请检查网络或配置 --token)"
   fi
 }
 

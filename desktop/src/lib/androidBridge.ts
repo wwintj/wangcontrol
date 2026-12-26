@@ -236,9 +236,9 @@ export function initMobileBridge(): void {
     getVersion: async () => {
       try {
         const res = await Native.getVersion();
-        return res.version || '1.6.47';
+        return res.version || '1.6.48';
       } catch {
-        return '1.6.47';
+        return '1.6.48';
       }
     },
     getHostname: async () => {
