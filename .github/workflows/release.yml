@@ -126,7 +126,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_SRC/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$APP_SRC/Info.plist"
           file "$APP_SRC/App"
-          nm -gU "$APP_SRC/App" 2>/dev/null | grep -q "WangControlNativePlugin" || strings "$APP_SRC/App" | grep -q "WangControlNativePlugin"
+          grep -a -q "WangControlNativePlugin" "$APP_SRC/App"
           echo "[ios] Verified WangControlNativePlugin symbol present in arm64 binary."
 
           mkdir -p "$PWD/release-assets-ios" "$PWD/ios-ipa-stage/Payload"
