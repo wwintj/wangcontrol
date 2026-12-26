@@ -28,6 +28,7 @@ type DirectX11Options struct {
 	CPUCount         int    // Optional host logical CPU count (0 = unconstrained) for software libx264 pacing on small VMs
 	VAAPIRCMode      string // Verified VAAPI rate control mode ("VBR", "CQP", "CBR"); empty defaults to "VBR"
 	UseVAAPIScale    bool   // Offload BGR0 -> NV12 color conversion & scaling to GPU scale_vaapi VPP hardware
+	TightPacing      bool   // Strict anti-burst VBV pacing (1.1x maxrate, 0.33s VBV bucket) for Relay / narrow WAN
 }
 
 type x11GrabSpec struct {
@@ -95,9 +96,28 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 	if bitrate <= 0 {
 		bitrate = 10000
 	}
-	bufSize := bitrate / 2
-	if bufSize < 1000 {
-		bufSize = bitrate
+	var maxRate, bufSize int
+	if opts.TightPacing || bitrate <= 2500 {
+		bufSize = bitrate / 3
+		if bufSize < 350 {
+			bufSize = 350
+		}
+		if bufSize > 4500 {
+			bufSize = 4500
+		}
+		if bufSize > bitrate {
+			bufSize = bitrate
+		}
+		maxRate = bitrate * 11 / 10
+		if maxRate < bitrate+120 {
+			maxRate = bitrate + 120
+		}
+	} else {
+		bufSize = bitrate / 2
+		if bufSize < 1000 {
+			bufSize = bitrate
+		}
+		maxRate = bitrate * 4 / 3
 	}
 
 	srcX := opts.SrcX
@@ -165,7 +185,7 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 	if !vaapiCQP {
 		args = append(args,
 			"-b:v", fmt.Sprintf("%dk", bitrate),
-			"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
+			"-maxrate", fmt.Sprintf("%dk", maxRate),
 			"-bufsize", fmt.Sprintf("%dk", bufSize),
 		)
 	}
@@ -179,7 +199,7 @@ func buildX11GrabArgs(opts DirectX11Options, enc string, useHEVC bool) (x11GrabS
 		args = append(args, vaapiRCArgs(opts.VAAPIRCMode, bitrate)...)
 	} else {
 		args = append(args, encoderExtraArgs(enc)...)
-		if enc == "h264_nvenc" || enc == "hevc_nvenc" {
+		if !opts.TightPacing && (enc == "h264_nvenc" || enc == "hevc_nvenc") {
 			args = append(args, nvencQPClampArgs(bitrate)...)
 		}
 	}
@@ -244,9 +264,28 @@ func buildKMSGrabArgs(opts DirectX11Options, cardPath, enc string, useHEVC bool)
 	if bitrate <= 0 {
 		bitrate = 10000
 	}
-	bufSize := bitrate / 2
-	if bufSize < 1000 {
-		bufSize = bitrate
+	var maxRate, bufSize int
+	if opts.TightPacing || bitrate <= 2500 {
+		bufSize = bitrate / 3
+		if bufSize < 350 {
+			bufSize = 350
+		}
+		if bufSize > 4500 {
+			bufSize = 4500
+		}
+		if bufSize > bitrate {
+			bufSize = bitrate
+		}
+		maxRate = bitrate * 11 / 10
+		if maxRate < bitrate+120 {
+			maxRate = bitrate + 120
+		}
+	} else {
+		bufSize = bitrate / 2
+		if bufSize < 1000 {
+			bufSize = bitrate
+		}
+		maxRate = bitrate * 4 / 3
 	}
 
 	vf := "hwmap=derive_device=vaapi,scale_vaapi=format=nv12"
@@ -273,7 +312,7 @@ func buildKMSGrabArgs(opts DirectX11Options, cardPath, enc string, useHEVC bool)
 	if !strings.EqualFold(strings.TrimSpace(opts.VAAPIRCMode), "CQP") {
 		args = append(args,
 			"-b:v", fmt.Sprintf("%dk", bitrate),
-			"-maxrate", fmt.Sprintf("%dk", bitrate*4/3),
+			"-maxrate", fmt.Sprintf("%dk", maxRate),
 			"-bufsize", fmt.Sprintf("%dk", bufSize),
 		)
 	}

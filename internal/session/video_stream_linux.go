@@ -89,6 +89,7 @@ func (b *LocalBackend) StreamVideo(
 		FPS:              maxFPS,
 		BitrateKbps:      bitrateKbps,
 		PreferHEVC:       preferHEVC,
+		TightPacing:      TightVideoPacingFromContext(ctx),
 		SingleDisplay:    len(disps) == 1 && disp.X == 0 && disp.Y == 0,
 	})
 	if err != nil {

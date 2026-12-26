@@ -169,14 +169,47 @@ func TestBuildDirectVideoArgsAMDAndNVIDIA(t *testing.T) {
 		}
 	}
 
-	// 5. Low-bitrate Relay NVENC stream omits qmax clamp so it never overshoots narrow WAN caps
+	// 5. Low-bitrate / Relay NVENC stream uses NV12 scaling, compact 0.33s VBV, 1.1x maxrate, 2s GOP, and no qmax clamp
 	nvRelay := buildDirectVideoArgs(DirectVideoOptions{
-		SrcWidth:    1920,
-		SrcHeight:   1080,
+		SrcWidth:    3840,
+		SrcHeight:   2160,
+		DstWidth:    1728,
+		DstHeight:   972,
 		FPS:         30,
-		BitrateKbps: 1500,
+		BitrateKbps: 1200,
+		TightPacing: true,
 	}, "h264_nvenc", false, true)
-	if strings.Contains(join(nvRelay.Args), "-qmax") {
-		t.Fatalf("low-bitrate NVENC relay stream should not enforce -qmax:\n%s", join(nvRelay.Args))
+	nvRelayCmd := join(nvRelay.Args)
+	if strings.Contains(nvRelayCmd, "-qmax") {
+		t.Fatalf("low-bitrate NVENC relay stream should not enforce -qmax:\n%s", nvRelayCmd)
+	}
+	for _, want := range []string{
+		"hwdownload,format=bgra,scale=1728:972:flags=fast_bilinear,format=nv12",
+		"-g 60",
+		"-b:v 1200k",
+		"-maxrate 1320k",
+		"-bufsize 400k",
+	} {
+		if !strings.Contains(nvRelayCmd, want) {
+			t.Fatalf("NVIDIA relay scaled args missing %q:\n%s", want, nvRelayCmd)
+		}
+	}
+
+	// 6. Manual 4K over Relay (TightPacing=true) also enforces compact VBV, 2s GOP, and omits -qmax
+	nvRelay4K := buildDirectVideoArgs(DirectVideoOptions{
+		SrcWidth:    3840,
+		SrcHeight:   2160,
+		FPS:         60,
+		BitrateKbps: 22000,
+		TightPacing: true,
+	}, "h264_nvenc", false, true)
+	nvRelay4KCmd := join(nvRelay4K.Args)
+	if strings.Contains(nvRelay4KCmd, "-qmax") {
+		t.Fatalf("Relay TightPacing 4K stream must omit -qmax so encoder obeys VBV ceiling:\n%s", nvRelay4KCmd)
+	}
+	for _, want := range []string{"-g 120", "-maxrate 24200k", "-bufsize 4500k"} {
+		if !strings.Contains(nvRelay4KCmd, want) {
+			t.Fatalf("NVIDIA relay 4K args missing %q:\n%s", want, nvRelay4KCmd)
+		}
 	}
 }

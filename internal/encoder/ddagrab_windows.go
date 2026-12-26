@@ -23,6 +23,7 @@ type DirectVideoOptions struct {
 	FPS               int
 	BitrateKbps       int
 	PreferHEVC        bool
+	TightPacing       bool // Strict anti-burst VBV pacing (1.1x maxrate, 0.33s VBV bucket, 2s GOP) for Relay / narrow WAN
 	DisableAMFCapture bool // Force ddagrab->nv12 fallback when vsrc_amf fails on virtual/unusual displays
 }
 
@@ -94,19 +95,33 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 	isNVENC := enc == "h264_nvenc" || enc == "hevc_nvenc"
 	isAMF := enc == "h264_amf" || enc == "hevc_amf"
 	useAMFCap := isAMF && hasAMFCapture && !opts.DisableAMFCapture
-	// AMD AMF and >60fps high-refresh streams (e.g. 4K@120Hz HEVC over Wi-Fi) need a tight
-	// anti-burst leaky bucket (250ms <= 4500k, 1.1x maxrate, 2s GOP) so keyframe/VBR spikes
-	// never saturate Wi-Fi TX queues into >100ms RTT + 14fps GOP-drop loops.
-	// Standard <=60fps NVENC streams (e.g. 4K@60Hz text scrolling on RTX 4060) keep the wider
-	// 500ms/10000k VBV + 1.4x maxrate + 3s GOP sharp-text headroom.
-	tightWiFiPacing := isAMF || fps > 60
+	// AMD AMF, >60fps high-refresh streams, Relay links, and low-bitrate streams (<=2500k)
+	// need a tight anti-burst leaky bucket (1.1x maxrate, compact VBV, 2s GOP) so keyframe/VBR
+	// spikes never saturate 300ms+ overseas relays or Wi-Fi TX queues into 0-2fps GOP-drop loops.
+	// Standard <=60fps LAN/Direct NVENC streams (e.g. 4K@60Hz text scrolling on RTX 4060) keep
+	// the wider 500ms/10000k VBV + 1.4x maxrate + 3s GOP sharp-text headroom untouched.
+	relayOrLowBitrate := opts.TightPacing || bitrate <= 2500
+	tightWiFiPacing := isAMF || fps > 60 || relayOrLowBitrate
 
 	var bufSize int
 	var maxRate int
 	if tightWiFiPacing {
-		bufSize = bitrate / 4
-		if bufSize < 1000 {
-			bufSize = 1000
+		if relayOrLowBitrate && !isAMF && fps <= 60 {
+			bufSize = bitrate / 3
+			if bufSize < 350 {
+				bufSize = 350
+			}
+		} else {
+			bufSize = bitrate / 4
+			if bufSize < 1000 {
+				bufSize = 1000
+			}
+			if relayOrLowBitrate && bufSize > bitrate/3 {
+				bufSize = bitrate / 3
+				if bufSize < 350 {
+					bufSize = 350
+				}
+			}
 		}
 		if bufSize > 4500 {
 			bufSize = 4500
@@ -115,8 +130,12 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 			bufSize = bitrate
 		}
 		maxRate = bitrate * 11 / 10
-		if maxRate < bitrate+200 {
-			maxRate = bitrate + 200
+		minHeadroom := 200
+		if relayOrLowBitrate {
+			minHeadroom = 120
+		}
+		if maxRate < bitrate+minHeadroom {
+			maxRate = bitrate + minHeadroom
 		}
 	} else {
 		bufSize = bitrate / 2
@@ -160,7 +179,8 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 			// 100% pure NVIDIA GPU VRAM zero-copy: ddagrab (D3D11 BGRA) -> NVENC hardware RGB->YUV420 + encode!
 			filterGraph = ddaSpec
 		case isNVENC && needScale:
-			filterGraph = fmt.Sprintf("%s,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear", ddaSpec, outW, outH)
+			// Convert scaled BGRA -> NV12 before NVENC upload (~26% faster on 4-core CPUs, cuts PCIe upload bandwidth in half)
+			filterGraph = fmt.Sprintf("%s,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear,format=nv12", ddaSpec, outW, outH)
 		case isAMF && !needScale:
 			// Fallback for older FFmpeg without vsrc_amf (or virtual displays): convert BGRA -> NV12 before AMF
 			// so AMD AMF never hits SubmitInput() error 18 (AMF_DIRECTX_FAILED).
@@ -231,7 +251,7 @@ func buildDirectVideoArgs(opts DirectVideoOptions, enc string, useHEVC bool, has
 		)
 	}
 	args = append(args, encoderExtraArgs(enc)...)
-	if isNVENC && !(fps > 60 && outW*outH >= 3840*2160) {
+	if isNVENC && !opts.TightPacing && !(fps > 60 && outW*outH >= 3840*2160) {
 		args = append(args, nvencQPClampArgs(bitrate)...)
 	}
 	outFmt := "h264"

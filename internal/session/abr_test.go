@@ -101,3 +101,31 @@ func TestABRLANWiFiSawtoothStepsDown(t *testing.T) {
 		t.Fatalf("expected LAN Wi-Fi sawtooth bufferbloat to step down bitrate, got stepped=%v kbps=%d", stepped, finalKbps)
 	}
 }
+
+func TestABRRelayFastConvergenceAndLowerFloor(t *testing.T) {
+	t0 := time.Now()
+
+	// 1. Travel preset (1728x972 @ 1200k) on narrow overseas Relay steps down on 1st drop after 2.5s
+	//    and can reach 600k floor instead of staying stuck at 900k.
+	travel := newABRController("Relay", 1200, 1728, 972, t0)
+	reduced, changed := travel.RecordDrop(t0.Add(3 * time.Second))
+	if !changed || reduced >= 1200 {
+		t.Fatalf("Relay travel should step down on first drop after 2.5s, got (%d, %v)", reduced, changed)
+	}
+	reduced2, changed2 := travel.RecordDrop(t0.Add(6 * time.Second))
+	if !changed2 || reduced2 != 600 {
+		t.Fatalf("Relay travel should converge to 600k floor under persistent drops, got (%d, %v)", reduced2, changed2)
+	}
+
+	// 2. Manual 4K (22000k) over narrow Relay steps down aggressively (0.55x) down to 1000k floor.
+	uhd := newABRController("Relay", 22000, 3840, 2160, t0)
+	cur := 22000
+	for i := 1; i <= 7; i++ {
+		if next, ok := uhd.RecordDrop(t0.Add(time.Duration(i*3) * time.Second)); ok {
+			cur = next
+		}
+	}
+	if cur != 1000 {
+		t.Fatalf("Relay 4K should converge down to 1000k floor, got %d", cur)
+	}
+}

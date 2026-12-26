@@ -78,6 +78,7 @@ func (b *LocalBackend) StreamVideo(
 		FPS:              maxFPS,
 		BitrateKbps:      bitrateKbps,
 		PreferHEVC:       preferHEVC,
+		TightPacing:      TightVideoPacingFromContext(ctx),
 	}
 
 	gotFirst, usedAMF, err := b.runDirectVideoOnce(ctx, disp, displayIdx, opts, onPacket)

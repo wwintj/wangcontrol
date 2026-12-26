@@ -60,6 +60,26 @@ type VideoPacket struct {
 	Data     []byte
 }
 
+type videoTightPacingCtxKey struct{}
+
+// WithTightVideoPacing tags a StreamVideo context to request strict anti-burst VBV pacing
+// (1.1x maxrate, compact 0.33s VBV bucket, 2s GOP) for high-RTT / narrow-bandwidth Relay links.
+func WithTightVideoPacing(ctx context.Context, tight bool) context.Context {
+	if !tight {
+		return ctx
+	}
+	return context.WithValue(ctx, videoTightPacingCtxKey{}, true)
+}
+
+// TightVideoPacingFromContext reports whether the StreamVideo context requested tight anti-burst pacing.
+func TightVideoPacingFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(videoTightPacingCtxKey{}).(bool)
+	return v
+}
+
 // VideoStreamBackend is an optional interface for backends that support continuous push-based
 // zero-copy GPU screen capture + hardware H.264/HEVC encoding (e.g. Windows DXGI ddagrab -> NVENC/AMF).
 type VideoStreamBackend interface {

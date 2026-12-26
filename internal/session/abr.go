@@ -34,21 +34,36 @@ type abrController struct {
 	lastStepUpFrom   int
 }
 
-func minBitrateForResolution(width, height, targetKbps int) int {
+func minBitrateForResolution(transportTag string, width, height, targetKbps int) int {
 	longEdge := width
 	if height > longEdge {
 		longEdge = height
 	}
 	var floor int
-	switch {
-	case longEdge >= 3000:
-		floor = 2400 // 4K stays readable down to ~2.4 Mbps
-	case longEdge >= 2200:
-		floor = 1600 // 2K stays crisp down to ~1.6 Mbps
-	case longEdge >= 1600:
-		floor = 900 // 1080p stays crisp down to ~0.9 Mbps
-	default:
-		floor = 500
+	if transportTag == "Relay" {
+		// Overseas relays often carry 0.8~1.5 Mbps single-TCP throughput; allow ABR to step
+		// high-res presets (4K / 1080p / travel) below 2.4Mbps so they never stall at 0-2fps.
+		switch {
+		case longEdge >= 3000:
+			floor = 1000
+		case longEdge >= 2200:
+			floor = 800
+		case longEdge >= 1600:
+			floor = 600
+		default:
+			floor = 450
+		}
+	} else {
+		switch {
+		case longEdge >= 3000:
+			floor = 2400 // 4K stays readable down to ~2.4 Mbps
+		case longEdge >= 2200:
+			floor = 1600 // 2K stays crisp down to ~1.6 Mbps
+		case longEdge >= 1600:
+			floor = 900 // 1080p stays crisp down to ~0.9 Mbps
+		default:
+			floor = 500
+		}
 	}
 	if targetKbps > 0 && floor > targetKbps {
 		floor = targetKbps
@@ -75,7 +90,7 @@ func newABRController(transportTag string, targetKbps, width, height int, now ti
 		transportTag: transportTag,
 		targetKbps:   targetKbps,
 		currentKbps:  targetKbps,
-		floorKbps:    minBitrateForResolution(width, height, targetKbps),
+		floorKbps:    minBitrateForResolution(transportTag, width, height, targetKbps),
 		width:        width,
 		height:       height,
 		lastAdjustAt: now,
@@ -157,14 +172,25 @@ func (a *abrController) RecordDrop(now time.Time) (int, bool) {
 	}
 
 	minDrops := 2
+	cooldown := 5 * time.Second
+	stepFactor := 0.65
+	if a.transportTag == "Relay" {
+		// On high-RTT overseas relays, waiting for 2 consecutive 2-3s GOP drops freezes video
+		// for 6-9s; step down on the very first genuine drop and converge faster from 4K/1080p.
+		minDrops = 1
+		cooldown = 2500 * time.Millisecond
+		if a.currentKbps > 3000 {
+			stepFactor = 0.55
+		}
+	}
 	if len(a.dropTimes) < minDrops {
 		return a.currentKbps, false
 	}
-	if now.Sub(a.lastAdjustAt) < 5*time.Second {
+	if now.Sub(a.lastAdjustAt) < cooldown {
 		return a.currentKbps, false
 	}
 
-	next := roundBitrate100(float64(a.currentKbps) * 0.65)
+	next := roundBitrate100(float64(a.currentKbps) * stepFactor)
 	if next < a.floorKbps {
 		next = a.floorKbps
 	}
@@ -201,6 +227,7 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 
 	var queueHighMs int64 = 50
 	sustainDur := 2500 * time.Millisecond
+	adjustCooldown := 5 * time.Second
 	switch a.transportTag {
 	case "LAN":
 		// Wired Gigabit LAN stays <10ms queue delay (0 false positives), while home Wi-Fi
@@ -209,7 +236,8 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 		sustainDur = 2500 * time.Millisecond
 	case "Relay":
 		queueHighMs = 75
-		sustainDur = 2500 * time.Millisecond
+		sustainDur = 1800 * time.Millisecond
+		adjustCooldown = 3500 * time.Millisecond
 	}
 
 	if queueMs >= queueHighMs {
@@ -252,7 +280,7 @@ func (a *abrController) ObserveSample(now time.Time, ackRTTMs, minRTTMs int64, i
 			return a.currentKbps, true
 		}
 
-		if a.queuePressure >= sustainDur && now.Sub(a.lastAdjustAt) >= 5*time.Second {
+		if a.queuePressure >= sustainDur && now.Sub(a.lastAdjustAt) >= adjustCooldown {
 			next := roundBitrate100(float64(a.currentKbps) * 0.68)
 			if next < a.floorKbps {
 				next = a.floorKbps

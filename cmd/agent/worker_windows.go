@@ -162,6 +162,7 @@ func runDesktopWorker(addr, token string) error {
 		fps, _ := strconv.Atoi(q.Get("fps"))
 		bitrate, _ := strconv.Atoi(q.Get("bitrate"))
 		preferHEVC := q.Get("hevc") == "1"
+		tightPacing := q.Get("tight") == "1"
 
 		if !encoder.ProbeDDAGrab() && !encoder.ProbeAMFCapture() {
 			http.Error(w, "ddagrab/vsrc_amf unavailable", http.StatusServiceUnavailable)
@@ -223,7 +224,7 @@ func runDesktopWorker(addr, token string) error {
 		headersSent := false
 		hdrBuf := make([]byte, 10) // [4B payloadLen][2B w][2B h][1B disp][1B flags]
 
-		err := backend.StreamVideo(streamCtx, sid, dispIdx, scale, fps, bitrate, preferHEVC, func(pkt *session.VideoPacket) error {
+		err := backend.StreamVideo(session.WithTightVideoPacing(streamCtx, tightPacing), sid, dispIdx, scale, fps, bitrate, preferHEVC, func(pkt *session.VideoPacket) error {
 			if !headersSent {
 				w.Header().Set("Content-Type", "application/octet-stream")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1084,8 +1085,12 @@ func (b *SessionWorkerBackend) StreamVideo(
 	if preferHEVC {
 		hevcFlag = "1"
 	}
-	reqURL := fmt.Sprintf("http://%s/video/stream?sid=%s&display=%d&scale=%.3f&fps=%d&bitrate=%d&hevc=%s",
-		b.addr, sessionID, displayIdx, scale, maxFPS, bitrateKbps, hevcFlag)
+	tightFlag := "0"
+	if session.TightVideoPacingFromContext(ctx) {
+		tightFlag = "1"
+	}
+	reqURL := fmt.Sprintf("http://%s/video/stream?sid=%s&display=%d&scale=%.3f&fps=%d&bitrate=%d&hevc=%s&tight=%s",
+		b.addr, sessionID, displayIdx, scale, maxFPS, bitrateKbps, hevcFlag, tightFlag)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return err

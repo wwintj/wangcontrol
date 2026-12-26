@@ -1,6 +1,9 @@
 package session
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestStreamCongestionWindowExceedsBDP(t *testing.T) {
 	cases := []struct {
@@ -44,6 +47,26 @@ func TestStreamCongestionWindowExceedsBDP(t *testing.T) {
 			maxDrop:   35,
 		},
 		{
+			name:      "Overseas Relay 333ms 30fps (GIA2)",
+			transport: "Relay",
+			minRTT:    333,
+			ackRTT:    336,
+			fps:       30,
+			minSoft:   16, // True BDP=10 + 6 slack (must NOT clip baseRTT at 250ms!)
+			minDrop:   26,
+			maxDrop:   34,
+		},
+		{
+			name:      "Overseas Relay 333ms 60fps (GIA2)",
+			transport: "Relay",
+			minRTT:    333,
+			ackRTT:    340,
+			fps:       60,
+			minSoft:   26, // True BDP=20 + 6 slack
+			minDrop:   36,
+			maxDrop:   46,
+		},
+		{
 			name:      "Congestion spike uses minAckRTT not bloated ackRTT",
 			transport: "Direct",
 			minRTT:    60,
@@ -82,5 +105,23 @@ func TestStreamCongestionWindowExceedsBDP(t *testing.T) {
 				t.Fatalf("dropLimit=%d must exceed softLimit=%d", drop, soft)
 			}
 		})
+	}
+}
+
+func TestPostIDRGraceWindowAndRelayInFlight(t *testing.T) {
+	lan := &Handler{transportTag: "LAN"}
+	lan.minAckRTTMs.Store(5)
+	if got := lan.postIDRGraceWindow(); got != 450*time.Millisecond {
+		t.Fatalf("LAN post-IDR grace = %v, want 450ms", got)
+	}
+
+	relay := &Handler{transportTag: "Relay"}
+	relay.minAckRTTMs.Store(333)
+	relay.ackRTTMs.Store(336)
+	if got := relay.postIDRGraceWindow(); got != 683*time.Millisecond {
+		t.Fatalf("Relay 333ms post-IDR grace = %v, want 683ms", got)
+	}
+	if maxIF := relay.adaptiveMaxInFlight(); maxIF < 4 {
+		t.Fatalf("Relay 336ms adaptiveMaxInFlight = %d, want >= 4 (must not lock fallback to 1 frame / 2fps)", maxIF)
 	}
 }

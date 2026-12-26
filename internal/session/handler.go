@@ -659,7 +659,12 @@ func (h *Handler) sendHostInfo() {
 func (h *Handler) adaptiveMaxInFlight() uint32 {
 	ackRTT := h.ackRTTMs.Load()
 	if h.transportTag == "Relay" {
-		return 1
+		// Never lock Relay fallback to stop-and-wait 1 frame (at 330ms RTT that caps FPS at ~2fps!);
+		// allow bounded pipelining so fallback H.264/JPEG stays smooth over overseas relays.
+		if ackRTT >= 500 {
+			return 2
+		}
+		return 4
 	}
 	if h.transportTag == "LAN" {
 		if ackRTT >= 80 {
@@ -679,18 +684,7 @@ func (h *Handler) adaptiveMaxInFlight() uint32 {
 	return 4
 }
 
-// streamCongestionWindow computes BDP-aware (Little's Law: fps * baseRTT) in-flight frame ceilings
-// for continuous hardware H.264/HEVC video streams.
-// Unlike stop-and-wait JPEG frames, a continuous 60fps stream over a 50ms WAN Direct or 150ms Relay
-// link naturally has 4~11 frames in flight across the network pipe even with zero congestion; capping
-// below BDP would drop almost every GOP after the first few frames and trap the viewer at ~5-8fps!
-func (h *Handler) streamCongestionWindow(fps int) (softLimit uint32, dropLimit uint32) {
-	if fps <= 0 {
-		fps = 60
-	}
-	if fps > 144 {
-		fps = 144
-	}
+func (h *Handler) effectiveBaseRTTMs() int64 {
 	baseRTT := h.minAckRTTMs.Load()
 	if baseRTT <= 0 {
 		baseRTT = h.ackRTTMs.Load()
@@ -708,9 +702,45 @@ func (h *Handler) streamCongestionWindow(fps int) (softLimit uint32, dropLimit u
 	if baseRTT < 5 {
 		baseRTT = 5
 	}
-	if baseRTT > 250 {
-		baseRTT = 250
+	maxRTT := int64(250)
+	if h.transportTag == "Relay" || h.transportTag == "Direct" {
+		// Overseas VPS relays routinely run at 280-500ms steady RTT; clamping at 250ms
+		// underestimates real BDP and causes spurious GOP drops on healthy links.
+		maxRTT = 600
 	}
+	if baseRTT > maxRTT {
+		baseRTT = maxRTT
+	}
+	return baseRTT
+}
+
+// postIDRGraceWindow returns how long after sending an IDR keyframe we double dropLimit
+// before classifying queued frames as genuine congestion. Must exceed real wire RTT +
+// keyframe serialization time (otherwise 330ms+ overseas relays falsely drop every GOP!).
+func (h *Handler) postIDRGraceWindow() time.Duration {
+	graceMs := h.effectiveBaseRTTMs() + 350
+	if graceMs < 450 {
+		graceMs = 450
+	}
+	if graceMs > 1200 {
+		graceMs = 1200
+	}
+	return time.Duration(graceMs) * time.Millisecond
+}
+
+// streamCongestionWindow computes BDP-aware (Little's Law: fps * baseRTT) in-flight frame ceilings
+// for continuous hardware H.264/HEVC video streams.
+// Unlike stop-and-wait JPEG frames, a continuous 60fps stream over a 50ms WAN Direct or 330ms Relay
+// link naturally has 4~20 frames in flight across the network pipe even with zero congestion; capping
+// below BDP would drop almost every GOP after the first few frames and trap the viewer at ~2-8fps!
+func (h *Handler) streamCongestionWindow(fps int) (softLimit uint32, dropLimit uint32) {
+	if fps <= 0 {
+		fps = 60
+	}
+	if fps > 144 {
+		fps = 144
+	}
+	baseRTT := h.effectiveBaseRTTMs()
 
 	bdp := uint32((int64(fps)*baseRTT + 999) / 1000)
 	if bdp < 2 {
@@ -733,16 +763,16 @@ func (h *Handler) streamCongestionWindow(fps int) (softLimit uint32, dropLimit u
 	if softLimit < 8 {
 		softLimit = 8
 	}
-	if softLimit > 36 {
-		softLimit = 36
+	if softLimit > 48 {
+		softLimit = 48
 	}
 
 	dropLimit = bdp + dropSlack
 	if dropLimit < softLimit+10 {
 		dropLimit = softLimit + 10
 	}
-	if dropLimit > 64 {
-		dropLimit = 64
+	if dropLimit > 84 {
+		dropLimit = 84
 	}
 	return softLimit, dropLimit
 }
@@ -868,7 +898,8 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 		}
 		return sent - acked
 	}
-	err := vsBE.StreamVideo(streamCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
+	streamCallCtx := WithTightVideoPacing(streamCtx, h.transportTag == "Relay")
+	err := vsBE.StreamVideo(streamCallCtx, h.h264SessionID, cfg.DisplayIndex, cfg.Scale, fps, bitrate, cfg.PreferHEVC, func(pkt *VideoPacket) error {
 		if pkt == nil || len(pkt.Data) == 0 {
 			return nil
 		}
@@ -916,12 +947,12 @@ func (h *Handler) runZeroCopyVideoStream(vsBE VideoStreamBackend, cfg protocol.S
 				}
 			}
 			curInFlight = inFlight()
-			// Post-IDR serialization grace window (450ms): a single 100-300KB IDR keyframe naturally
-			// takes ~100-250ms to serialize over Wi-Fi or WAN Direct while tiny 300B P-frames queue
-			// behind it. Never falsely drop the entire remaining GOP (0fps!) during post-IDR drain
-			// unless inFlight grows catastrophically (> 2x dropLimit).
+			// Post-IDR serialization grace window (dynamic: max(450ms, baseRTT+350ms)): a single
+			// IDR keyframe naturally takes wire RTT + 150-300ms to serialize and ACK back over
+			// Wi-Fi or 330ms+ overseas Relay links while tiny P-frames queue behind it. Never falsely
+			// drop the entire remaining GOP (0-2fps!) during post-IDR drain unless inFlight > 2x dropLimit.
 			effectiveDropLimit := dropLimit
-			if lastKey := lastKeySentAtMs.Load(); lastKey > 0 && time.Since(time.UnixMilli(lastKey)) < 450*time.Millisecond {
+			if lastKey := lastKeySentAtMs.Load(); lastKey > 0 && time.Since(time.UnixMilli(lastKey)) < h.postIDRGraceWindow() {
 				effectiveDropLimit = dropLimit * 2
 			}
 			if !pkt.Keyframe && curInFlight > effectiveDropLimit {

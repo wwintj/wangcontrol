@@ -199,7 +199,7 @@ const PRESETS: Record<
   'lan-4k': { label: '原生 4K', quality: 84, max_fps: 60, maxWidth: 0, bitrate_kbps: 22000 },
   'lan-fast': { label: '极速 2K', quality: 76, max_fps: 60, maxWidth: 2560, bitrate_kbps: 10000 },
   smooth: { label: '流畅 1080p', quality: 68, max_fps: 60, maxWidth: 1920, bitrate_kbps: 5000 },
-  travel: { label: '省流中转', quality: 48, max_fps: 30, maxWidth: 1600, bitrate_kbps: 1500 },
+  travel: { label: '省流中转', quality: 48, max_fps: 30, maxWidth: 1600, bitrate_kbps: 1200 },
   mobile: { label: '极速移动', quality: 40, max_fps: 30, maxWidth: 1280, bitrate_kbps: 900 },
 };
 
